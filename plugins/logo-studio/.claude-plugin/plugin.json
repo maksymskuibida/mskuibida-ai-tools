@@ -1,0 +1,9 @@
+{
+  "name": "logo-studio",
+  "displayName": "Logo studio",
+  "version": "0.1.0",
+  "description": "Claude as a freelance logo designer, you as the client: kickoff, discovery brief, directions, thumbnails, concepts, shape and colour loops with freeze gates, real-world mockups, the brand delivery package, finalist decks and a retro that feeds lessons back. Every stage ends at a gate page you answer on the phone or desktop, with a Send to Claude button. Works with no vector app (SVG drawn by scripts), or live in VectorCraft or Claude Design as set in your studio settings.",
+  "author": {
+    "name": "Maksym Skuibida"
+  }
+}

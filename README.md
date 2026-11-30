@@ -95,6 +95,7 @@ git ls-remote --tags https://github.com/maksymskuibida/mskuibida-ai-tools.git
 | [`project-ids`](plugins/project-ids) | For AI-DLC projects. Keeps the project's own id map (US, AC, FR, NFR, BR, Q, U, ADR and the rest) outside the project. `/project-ids:sync` builds or refreshes it without a model turn, and the plugins' pages read it, so every id they show is a link with a tooltip. |
 | [`session-titles`](plugins/session-titles) | For AI-DLC projects. Every session that runs the workflow is titled by what it is on — `<unit> — <stage>` on a Construction Unit, else `<phase> — <stage>` — read from the project's state, never from the agent. Set at each prompt; in the desktop app also renamed mid-turn when a stage or Unit claim moves on. |
 | [`engine-patches`](plugins/engine-patches) | For people who patch the AI-DLC engine in their own fork. Investigate a bug to a failing test, check upstream first, keep the fork as an upstream release plus one commit per patch, release previews numbered from `.101`, pin projects to them, and send fixes upstream. Asks for your fork once and remembers it across plugin updates. |
+| [`logo-studio`](plugins/logo-studio) | Claude as a freelance logo designer, you as the client: eleven stages from kickoff to delivery, finalist decks and a retro, each ending at a gate page you answer on phone or desktop with a Send to Claude button. Works with no vector app, or live in VectorCraft or Claude Design, per your studio settings. |
 
 ## Adding another plugin
 

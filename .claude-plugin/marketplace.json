@@ -4,7 +4,7 @@
     "name": "Maksym Skuibida"
   },
   "description": "Maksym Skuibida's personal Claude Code tooling — small, opinionated plugins.",
-  "version": "1.72.0",
+  "version": "1.73.0",
   "plugins": [
     {
       "name": "response-format",
@@ -83,6 +83,12 @@
       "source": "./plugins/project-ids",
       "description": "For AI-DLC projects: keeps the project's own id map (US, AC, FR, NFR, BR, Q, U, C, E, ADR, R and the rest), outside the project; /project-ids:sync builds or refreshes it without a model turn, and the plugins' pages read it so every id they show is a link with a tooltip.",
       "version": "0.2.0"
+    },
+    {
+      "name": "logo-studio",
+      "source": "./plugins/logo-studio",
+      "description": "Claude as a freelance logo designer, you as the client: kickoff, discovery brief, directions, thumbnails, concepts, shape and colour loops with freeze gates, real-world mockups, the brand delivery package, finalist decks and a retro that feeds lessons back. Every stage ends at a gate page you answer on the phone or desktop, with a Send to Claude button. Works with no vector app (SVG drawn by scripts), or live in VectorCraft or Claude Design as set in your studio settings.",
+      "version": "0.1.0"
     }
   ]
 }
