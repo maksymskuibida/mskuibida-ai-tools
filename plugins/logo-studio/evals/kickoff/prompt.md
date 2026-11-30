@@ -1,0 +1,1 @@
+I run a small sourdough bakery in Freiburg called "Krume" and I need a logo. It will go on the shop sign, paper bags, our Instagram and a simple website. Can you be my designer? Set the project up in ./krume-logo and tell me what you need from me.
