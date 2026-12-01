@@ -90,7 +90,8 @@ NAMED_CONSTRUCTION_STAGES = ("build-and-test", "ci-pipeline")
 # Only plugin names matter to the AI-DLC engine, so there is nothing to gain from moving them. No other plugin or hook
 # in this repo matches the source string.
 CHECKOUT_SOURCE = "aidlc-session-titles:checkout"  # metadata.source of the question asked about a checkout
-CHECKOUT_UNIT, CHECKOUT_OTHER = "Unit checkout", "Something else"  # its two option labels
+CHECKOUT_UNIT, CHECKOUT_OTHER = "AI-DLC intent", "Something else"  # its two option labels
+CHECKOUT_UNIT_OLD = "Unit checkout"  # the first option's label before 0.7.0; a pending old question still resolves
 SLUG = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 UNIT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 SPACE_NAME = re.compile(r"^[a-z][a-z0-9-]*$")
@@ -119,7 +120,8 @@ def blank():
     refused, or was stopped for; all three are forgotten when the stage's title changes (`seen`: the title the project
     last asked for), so a title the session comes back to is asked for again. `judged`: the Haiku verdict on whether the session is a Unit session,
     {"unit", "verdict" (true, false, or null when the judge could not answer), "at"}. `checkouts`: per project folder,
-    "asked" once the developer was asked whether it is a Unit checkout, then their answer, "unit" or "other"."""
+    "asked" once the developer was asked whether the session works on the AI-DLC intent, then their answer: "unit"
+    (the intent's checkout; the stored value predates the new wording) or "other"."""
     return {"aidlc": False, "emitted": None, "applied": None, "asked": None, "declined": None, "blocked": None,
             "seen": None, "judged": None, "checkouts": {}, "updated": time.time()}
 
@@ -542,9 +544,10 @@ def answered(response):
     answers = response.get("answers") if isinstance(response, dict) else None
     text = " ".join(str(v) for v in answers.values()) if isinstance(answers, dict) else (
         response if isinstance(response, str) else json.dumps(response, ensure_ascii=False))
-    for label in (CHECKOUT_UNIT, CHECKOUT_OTHER):
-        if label in text:
-            return label
+    if CHECKOUT_UNIT in text or CHECKOUT_UNIT_OLD in text:
+        return CHECKOUT_UNIT
+    if CHECKOUT_OTHER in text:
+        return CHECKOUT_OTHER
     return None
 
 
@@ -752,7 +755,7 @@ def expected_title(event, state, project):
 def plain_title(event, state, project):
     """(title, pending): the title the session should carry, or None when the project does not say what it is on or
     the session is not working on a Unit; `pending` is set while the developer should be asked whether a Construction
-    session outside the main checkout is a Unit checkout."""
+    session outside the main checkout is the AI-DLC intent's checkout."""
     selected = selected_intent(project, str(event.get("session_id") or ""))
     if not selected:
         return None, None
@@ -786,7 +789,7 @@ def plain_title(event, state, project):
         active = field(text, "Active Unit")
         candidate = directive_unit or (active if UNIT_NAME.match(active) else "")
         return (candidate + SEPARATOR + stage_name if candidate and stage in per_unit_stages else full), None
-    pending = {"project": project, "stage": stage_name, "unit": directive_unit or field(text, "Active Unit")}
+    pending = {"project": project, "intent": intent, "stage": stage_name, "unit": directive_unit or field(text, "Active Unit")}
     return None, (pending if answer is None else None)
 
 
@@ -809,19 +812,20 @@ def note_title(state, title):
 
 
 def checkout_question(event, state):
-    """The instruction to ask whether the session is a Unit checkout, once per project folder; marks it asked."""
+    """The instruction to ask whether the session works on the AI-DLC intent, once per project folder; marks it asked."""
     for project in projects(event):
         _, pending = expected_title(event, state, project)
         if pending:
             state["checkouts"][project] = "asked"
             guess = f' (likely "{pending["unit"]}")' if pending["unit"] else ""
+            named = f' "{pending["intent"]}"' if pending["intent"] else ""
             return (
                 f'this session is on Construction ({pending["stage"]}) in {project}, branch '
                 f'{git_out(project, "rev-parse", "--abbrev-ref", "HEAD") or "unknown"}, which is not the main '
                 f'checkout on its main branch, so its title cannot be told. Ask the developer now, before anything '
                 f'else, with one AskUserQuestion whose metadata is {{"source": "{CHECKOUT_SOURCE}"}}: '
-                f'"Is this session a Unit\'s checkout, or something else?" Options: "{CHECKOUT_UNIT}" (named after '
-                f'its Unit{guess}) and "{CHECKOUT_OTHER}" (the session title stays as it is). Do not guess the answer.')
+                f'"Is this session working on the AI-DLC intent{named}, or on something else?" Options: "{CHECKOUT_UNIT}" '
+                f'(the session is titled by its Unit{guess}, else by its stage) and "{CHECKOUT_OTHER}" (the session title stays as it is). Do not guess the answer.')
     return None
 
 
