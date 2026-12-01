@@ -1,5 +1,16 @@
 # session-titles changelog
 
+## 0.7.0
+
+The checkout question asks about the intent, not about a Unit.
+
+- Cause: with no Unit claimed, "Is this session a Unit's checkout?" is the wrong question; what needs settling is whether
+  the session works on the AI-DLC intent at all, or is a worktree opened for something else (a plugin, CI, the workspace).
+- Now it asks "Is this session working on the AI-DLC intent `<name>`, or on something else?" with the options
+  **AI-DLC intent** (titled as before: the directive's unit, else Active Unit, else `Construction — <stage>`) and
+  **Something else** (the title stays). The old label **Unit checkout** is still accepted, so a question asked before the
+  update resolves. Stored answers are unchanged.
+
 ## 0.6.1
 
 An intent without Units is never asked about its checkout.

@@ -71,13 +71,14 @@ again after 10 minutes. `AIDLC_SESSION_TITLES_JUDGE_CMD` replaces the command (i
 ## Asking instead of guessing
 
 A Construction session on a per-Unit stage, with no Unit claimed, outside the main
-checkout on its main branch (a linked worktree, or any other branch), cannot be told apart from a Unit checkout. The
-hook tells the assistant — once per folder, on the next prompt or tool call — to ask the developer with
-`AskUserQuestion` (`metadata.source` `aidlc-session-titles:checkout`): **Unit checkout** or **Something else**.
-Until it is answered the title stays as it is. *Unit checkout* names the session by its Unit (the directive's unit,
-else `Active Unit`; with neither, `Construction — <stage>`); *Something else* leaves the title alone. In the main
-checkout on main the title is just `Construction`, and a claimed checkout is settled by the judge above, not by a
-question.
+checkout on its main branch (a linked worktree, or any other branch), cannot be told apart from a worktree opened for
+other work (a plugin, CI, the workspace). The hook tells the assistant — once per folder, on the next prompt or tool
+call — to ask the developer with `AskUserQuestion` (`metadata.source` `aidlc-session-titles:checkout`): "Is this session
+working on the AI-DLC intent `<name>`, or on something else?" — **AI-DLC intent** or **Something else**. Until it is
+answered the title stays as it is. *AI-DLC intent* names the session by its Unit (the directive's unit, else
+`Active Unit`; with neither, `Construction — <stage>`); *Something else* leaves the title alone. An answer given to the
+older label *Unit checkout* still counts as *AI-DLC intent*. In the main checkout on main the title is just
+`Construction`, and a claimed checkout is settled by the judge above, not by a question.
 
 ## When a session counts
 

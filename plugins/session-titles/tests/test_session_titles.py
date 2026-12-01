@@ -374,7 +374,7 @@ class CheckoutTests(Base):
     def answer(self, label, source=None):
         return self.run_hook({"hook_event_name": "PostToolUse", "tool_name": "AskUserQuestion",
                               "tool_input": {"metadata": {"source": source or self.SOURCE}, "questions": []},
-                              "tool_response": {"answers": {"Is this session a Unit's checkout, or something else?": label}}})
+                              "tool_response": {"answers": {"Is this session working on the AI-DLC intent, or on something else?": label}}})
 
     def test_main_checkout_on_main_is_just_construction(self):
         out = self.prompt()
@@ -387,7 +387,8 @@ class CheckoutTests(Base):
         self.assertIsNone(self.title_of(out))
         self.assertIn("AskUserQuestion", self.context_of(out))
         self.assertIn(self.SOURCE, self.context_of(out))
-        self.assertIn("Unit checkout", self.context_of(out))
+        self.assertIn("AI-DLC intent", self.context_of(out))
+        self.assertNotIn("Unit's checkout", self.context_of(out))
         self.assertIsNone(self.prompt())  # asked once
 
     def test_linked_worktree_asks_even_on_a_main_named_branch(self):
@@ -424,13 +425,20 @@ class CheckoutTests(Base):
         self.git("checkout", "-q", "-b", "feat/x")
         self.set_directive("functional-design", unit="u3-notes")
         self.prompt()
+        self.answer("AI-DLC intent")
+        self.assertEqual(self.title_of(self.prompt("next")), "pgdaily: u3-notes — Functional Design")
+
+    def test_old_unit_checkout_label_still_resolves(self):
+        self.git("checkout", "-q", "-b", "feat/x")
+        self.set_directive("functional-design", unit="u3-notes")
+        self.prompt()
         self.answer("Unit checkout")
         self.assertEqual(self.title_of(self.prompt("next")), "pgdaily: u3-notes — Functional Design")
 
     def test_unit_checkout_answer_without_a_unit_names_the_stage(self):
         self.git("checkout", "-q", "-b", "feat/x")
         self.prompt()
-        self.answer("Unit checkout")
+        self.answer("AI-DLC intent")
         self.assertEqual(self.title_of(self.prompt("next")), "pgdaily: Construction — Functional Design")
 
     def test_something_else_keeps_the_title(self):
@@ -444,7 +452,7 @@ class CheckoutTests(Base):
     def test_answer_to_another_question_is_ignored(self):
         self.git("checkout", "-q", "-b", "feat/x")
         self.prompt()
-        self.answer("Unit checkout", source="something-else")
+        self.answer("AI-DLC intent", source="something-else")
         self.assertIsNone(self.prompt("next"))
 
     def test_tool_call_also_asks(self):
