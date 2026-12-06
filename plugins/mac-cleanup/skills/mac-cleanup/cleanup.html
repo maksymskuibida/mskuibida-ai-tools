@@ -99,7 +99,8 @@ textarea { width: 100%; resize: vertical; font-size: 13px; min-height: 52px; }
 .pill.accent { background: var(--accent-soft); color: var(--accent); }
 .pill.quiet { font-weight: 500; }
 #tip { position: fixed; z-index: 30; max-width: min(380px, calc(100vw - 24px)); background: var(--tip-bg); color: var(--tip-fg); border: 1px solid var(--tip-line); border-radius: 8px; padding: 7px 10px; box-shadow: 0 8px 24px rgba(0,0,0,.2); font-size: 12.5px; line-height: 1.45; pointer-events: none; }
-#toast { position: fixed; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); max-width: calc(100vw - 32px); background: var(--tip-bg); color: var(--tip-fg); border: 1px solid var(--tip-line); padding: 9px 14px; border-radius: 8px; font-size: 13px; z-index: 40; box-shadow: 0 6px 18px rgba(0,0,0,.18); }
+#toast .toastact { margin-left: 12px; min-height: 26px; background: transparent; color: var(--tip-fg); border-color: color-mix(in srgb, var(--tip-fg) 40%, transparent); }
+#toast { display: flex; align-items: center; position: fixed; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); max-width: calc(100vw - 32px); background: var(--tip-bg); color: var(--tip-fg); border: 1px solid var(--tip-line); padding: 9px 14px; border-radius: 8px; font-size: 13px; z-index: 40; box-shadow: 0 6px 18px rgba(0,0,0,.18); }
 
 .wrap { width: 100%; max-width: 1180px; margin: 0 auto; padding-block: 24px 72px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); display: flex; flex-direction: column; gap: 16px; }
 .wrap > * { min-width: 0; }
@@ -330,6 +331,7 @@ const STRINGS = {
   saveSaved: "Saved", saveBusy: "Saving…", saveFail: "Not saved — try again", saveReadonly: "Read only",
   done: "Done picking", doneAgain: "Picks sent ✓",
   doneToast: "Saved. Tell Claude in chat that you're done picking.",
+  movedRemove: "Marked to remove.", movedKeep: "Marked to keep.", movedClear: "Pick cleared.", undo: "Undo",
   remove: "Remove", keep: "Keep",
   riskSafe: "Safe", riskReview: "Look first", riskKeep: "Keep",
   tipSafe: "A cache or build output that comes back on its own. Nothing you made is lost.",
@@ -404,25 +406,31 @@ document.addEventListener("pointerover", (e) => {
 });
 document.addEventListener("scroll", () => { tip.hidden = true; }, { passive: true });
 let toastTimer = 0;
-function toast(text) {
+function toast(text, actionLabel, action) {
   const el = $("toast");
-  el.textContent = text; el.hidden = false;
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.hidden = true; }, 4200);
+  el.replaceChildren(text);
+  if (actionLabel && action) {
+    const b = h("button", { type: "button", class: "toastact", text: actionLabel });
+    b.addEventListener("click", () => { el.hidden = true; action(); });
+    el.append(b);
+  }
+  el.hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.hidden = true; }, actionLabel ? 6000 : 4200);
 }
 
 /* state */
 const state = {
   db: null, user: null, scanId: "", scan: null, scans: [], groupDocs: {}, items: [], byId: {},
-  picks: {}, pending: {}, saving: false, saveFailed: false, canWrite: true,
-  filters: { risk: new Set(), pick: new Set() }, stay: new Set(), query: "", openItems: new Set(), unsubScan: null, unsubGroups: null,
+  picks: {}, pending: {}, inflight: {}, saving: false, saveFailed: false, canWrite: true,
+  filters: { risk: new Set(), pick: new Set() }, query: "", openItems: new Set(), unsubScan: null, unsubGroups: null,
 };
 
 function pickOf(id) {
-  const p = state.pending[id] || state.picks[id];
+  const p = state.pending[id] || state.inflight[id] || state.picks[id];
   return (p && p.pick) || "";
 }
 function noteOf(id) {
-  const p = state.pending[id] || state.picks[id];
+  const p = state.pending[id] || state.inflight[id] || state.picks[id];
   return (p && p.note) || "";
 }
 
@@ -511,8 +519,8 @@ function renderHeader() {
 
 /* ---- filters and tally ---- */
 /* Two rows that combine: what an item is, and what you picked for it. Several pills of a row can be on at once;
-   none on means all. A row picked while "Your pick" filters stays in view until a filter or the search changes,
-   so a misclick can still be undone. */
+   none on means all. A row whose pick no longer matches "Your pick" leaves the list at once; the toast offers
+   Undo, so a misclick can still be taken back. */
 const FILTERS = {
   risk: { head: "filterRisk", of: (it) => it.risk, opts: [["safe", "filterSafe"], ["review", "filterReview"], ["keep", "filterKeep"]] },
   pick: { head: "filterPick", of: (it) => pickOf(it.id) || "none", opts: [["none", "filterUnpicked"], ["remove", "filterRemove"], ["keep", "filterKept"]] },
@@ -530,7 +538,7 @@ function passes(it, skip) {
   return true;
 }
 function matches(it) {
-  if (!passes(it) && !state.stay.has(it.id)) return false;
+  if (!passes(it)) return false;
   const q = state.query.trim().toLowerCase();
   if (q && ![it.path, it.label, it.what].some((s) => String(s || "").toLowerCase().includes(q))) return false;
   return true;
@@ -560,7 +568,6 @@ function renderFilters() {
   }
 }
 function filtersChanged() {
-  state.stay.clear();
   const keep = Object.fromEntries(Object.entries(state.filters).map(([k, v]) => [k, [...v]]));
   try { localStorage.setItem("mac-cleanup:filters", JSON.stringify(keep)); } catch (e) { /* storage blocked */ }
   renderFilters(); applyFilter(true);
@@ -724,31 +731,39 @@ function refreshRow(id) {
 /* ---- saving: picks merge into scans/<id>.picks, one write at a time, coalesced ---- */
 let saveTimer = 0;
 function queue(id, patch) {
-  const cur = state.pending[id] || state.picks[id] || {};
+  const cur = state.pending[id] || state.inflight[id] || state.picks[id] || {};
   state.pending[id] = Object.assign({}, cur, patch, { at: new Date().toISOString() });
-  if (state.filters.pick.size) state.stay.add(id);
   refreshRow(id);
   tally(); saveStatus();
   clearTimeout(saveTimer);
   saveTimer = setTimeout(flush, 700);
 }
-function setPick(id, pick) { queue(id, { pick }); renderFilters(); }
+function setPick(id, pick) {
+  const was = pickOf(id);
+  queue(id, { pick });
+  renderFilters(); applyFilter();
+  const it = state.byId[id];
+  if (it && !matches(it)) toast(t(pick === "remove" ? "movedRemove" : pick === "keep" ? "movedKeep" : "movedClear"), t("undo"), () => setPick(id, was));
+}
 function setMany(ids, pick) { for (const id of ids) queue(id, { pick }); renderFilters(); applyFilter(); }
 function setNote(id, note) { queue(id, { note }); }
 async function flush() {
   if (state.saving || !state.db || !Object.keys(state.pending).length) return;
   const batch = state.pending;
   state.pending = {};
+  state.inflight = batch;  /* a snapshot that lands before the write echoes back must not undo these on screen */
   state.saving = true; saveStatus();
   try {
     await state.db.doc("scans/" + state.scanId).update({ picks: batch });
-    Object.assign(state.picks, batch);
+    /* snapshot data is frozen: build a new object, never assign into it */
+    state.picks = Object.assign({}, state.picks, batch);
     state.saveFailed = false;
   } catch (e) {
     state.pending = Object.assign(batch, state.pending);
     state.saveFailed = true;
     if (e && (e.code === "permission_denied" || e.code === "not_granted")) { state.canWrite = false; renderGroups(); }
   } finally {
+    state.inflight = {};
     state.saving = false; saveStatus();
     if (Object.keys(state.pending).length && !state.saveFailed) saveTimer = setTimeout(flush, 400);
   }
@@ -760,12 +775,12 @@ $("done").addEventListener("click", async () => {
   try {
     const at = new Date().toISOString();
     await state.db.doc("scans/" + state.scanId).update({ doneAt: at });
-    state.scan.doneAt = at;
+    state.scan = Object.assign({}, state.scan, { doneAt: at });
     renderHeader(); tally();
     toast(t("doneToast"));
   } catch (e) { state.saveFailed = true; saveStatus(); }
 });
-$("q").addEventListener("input", (e) => { state.query = e.target.value; state.stay.clear(); applyFilter(true); });
+$("q").addEventListener("input", (e) => { state.query = e.target.value; applyFilter(true); });
 $("q").placeholder = t("search");
 $("q").setAttribute("aria-label", t("search"));
 
@@ -783,7 +798,7 @@ function rebuildItems() {
 function openScan(id) {
   if (state.unsubScan) state.unsubScan();
   if (state.unsubGroups) state.unsubGroups();
-  state.scanId = id; state.groupDocs = {}; state.items = []; state.byId = {}; state.picks = {}; state.pending = {};
+  state.scanId = id; state.groupDocs = {}; state.items = []; state.byId = {}; state.picks = {}; state.pending = {}; state.inflight = {};
   $("groups").replaceChildren();
   let gotGroups = false;
   state.unsubScan = state.db.doc("scans/" + id).onSnapshot((snap) => {
@@ -795,7 +810,7 @@ function openScan(id) {
     $("gbar").hidden = false;
     renderHeader();
     if (gotGroups && first) renderGroups();
-    else for (const it of state.items) refreshRow(it.id);
+    else { for (const it of state.items) refreshRow(it.id); applyFilter(); }
     renderFilters(); tally(); saveStatus();
   }, () => showEmpty(t("emptyHead"), t("loadFail")));
   state.unsubGroups = state.db.collection("scans/" + id + "/groups").onSnapshot((qs) => {
