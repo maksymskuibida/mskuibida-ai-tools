@@ -47,7 +47,9 @@ live-paths file: `build` marks items a session works in.
 ### 3. Build the page's rows
 
 When the walk and all six investigators are done, write a short Markdown summary for the top of the page (where
-the space went, what grew in the last 30 days, the biggest safe wins, two to five lines) to `$OUT/summary.md`, then:
+the space went, what grew in the last 30 days, the biggest safe wins, two to five lines) to `$OUT/summary.md`. Write
+"about 57 GB", never "~57 GB", and full paths or code spans for home paths: the page renders Markdown, where `~` strikes
+text through. Then:
 
 ```bash
 python3 "$SC/mac_scan.py" build --dir "$OUT" --out "$OUT/page" --worktree-plan "$OUT/worktrees.json" \
