@@ -101,14 +101,62 @@ class OwnerTest(unittest.TestCase):
         return mac_apps.classify(area, name, self.apps, lambda bid: bid not in self.gone)
 
     def test_vendor_product_and_bundle_id_folders_map_to_their_app(self):
-        self.assertEqual(self.owner("Application Support", "Google")["owner"], "Google Chrome")
-        self.assertEqual(self.owner("Application Support", "JetBrains")["owner"], "PyCharm")
+        self.assertEqual(self.owner("Application Support", "Code")["ownerKind"], "unknown")   # VS Code not installed
         self.assertEqual(self.owner("Application Support", "minecraft-26.2")["owner"], "Minecraft")
         self.assertEqual(self.owner("Application Support", "Telegram Desktop")["owner"], "Telegram")
         self.assertEqual(self.owner("Caches", "com.tinyspeck.slackmacgap.ShipIt")["owner"], "Slack")
         self.assertEqual(self.owner("Group Containers", "group.net.whatsapp.WhatsApp.shared")["owner"], "WhatsApp")
         self.assertEqual(self.owner("Caches", "pypoetry")["ownerKind"], "dev")
         self.assertEqual(self.owner("Containers", "com.apple.geod")["ownerKind"], "macos")
+
+    def test_a_vendor_folder_several_apps_write_to_goes_with_none_of_them(self):
+        # Chrome, Drive and Android Studio all write to Application Support/Google
+        for name in ("Google", "JetBrains"):
+            f = self.owner("Application Support", name)
+            self.assertEqual(f["ownerKind"], "shared")
+            self.assertNotIn("ownerApp", f)
+
+    def test_a_more_specific_installed_id_owns_its_own_folders(self):
+        apps = [app("Google Chrome", "com.google.Chrome"), app("Chrome Canary", "com.google.Chrome.canary")]
+        for area, name in (("Caches", "com.google.Chrome.canary"),
+                           ("Group Containers", "EQHXZ8M8AV.com.google.Chrome.canary")):
+            self.assertEqual(mac_apps.classify(area, name, apps, lambda b: True)["owner"], "Chrome Canary")
+        self.assertEqual(mac_apps.classify("Caches", "com.google.Chrome", apps, lambda b: True)["owner"],
+                         "Google Chrome")
+        self.assertFalse(mac_apps.owns("com.google.Chrome", "EQHXZ8M8AV.com.google.Chrome.canary",
+                                       ["com.google.Chrome", "com.google.Chrome.canary"]))
+
+    def test_team_and_group_prefixed_group_containers_belong_to_the_installed_app(self):
+        apps = self.apps + [app("Google Drive", "com.google.drivefs")]
+        f = mac_apps.classify("Group Containers", "EQHXZ8M8AV.group.com.google.drivefs", apps, lambda b: None)
+        self.assertEqual(f["owner"], "Google Drive")
+        d = mac_apps.classify("Group Containers", "group.com.docker", apps, lambda b: None)
+        self.assertEqual((d["owner"], d["protected"]), ("Docker", "docker"))
+
+    def test_simulators_are_xcodes_but_never_go_with_it(self):
+        apps = self.apps + [app("Xcode", "com.apple.dt.Xcode")]
+        f = mac_apps.classify("Developer", "CoreSimulator", apps, lambda b: True)
+        self.assertEqual((f["owner"], f["protected"]), ("Xcode", "simulators"))
+        self.assertNotIn("ownerApp", f)
+
+    def test_a_protected_folder_of_a_gone_app_is_no_left_behind_card(self):
+        f = dict(mac_apps.classify("Containers", "com.docker.docker", [], lambda b: None), id="d", bytes=9)
+        self.assertEqual(f["ownerKind"], "gone")
+        self.assertEqual(mac_apps.left_behind([f]), [])
+
+    def test_a_products_folder_in_a_vendor_folder_is_its_apps(self):
+        apps = self.apps + [app("PyCharm CE", "com.jetbrains.pycharm.ce")]
+        f = mac_apps.classify_product("Application Support", "JetBrains", "PyCharmCE2025.2", apps, lambda b: True)
+        self.assertEqual(f["owner"], "PyCharm CE")
+        f = mac_apps.classify_product("Application Support", "Google", "Chrome", apps, lambda b: True)
+        self.assertEqual(f["owner"], "Google Chrome")
+        self.assertIsNone(mac_apps.classify_product("Application Support", "Google", "Crashpad", apps, lambda b: True))
+
+    def test_web_apps_and_odd_bundle_ids_own_nothing(self):
+        self.assertTrue(mac_apps.is_shim("com.apple.Safari.WebApp.4C1D2E3F"))
+        self.assertTrue(mac_apps.is_shim("com.google.Chrome.app.abcdef"))
+        for bid in ("../../../Applications/Victim.app", ".", "..", "a/b.c.d", ""):
+            self.assertEqual(mac_apps.companions("/Users/x", bid, None), [], bid)
 
     def test_android_and_docker_are_never_offered(self):
         self.assertEqual(self.owner("Android", "sdk")["protected"], "android")
@@ -181,11 +229,14 @@ class EndToEndTest(unittest.TestCase):
         write(os.path.join(lib, "Group Containers", "6N38VWS5BX.ru.keepcoder.Telegram", "db.sqlite"))
         write(os.path.join(lib, "Containers", "com.docker.docker", "Data", "Docker.raw"))
         write(os.path.join(lib, "Android", "sdk", "ndk", "lib.so"))
+        # a vendor folder: Notes Pro's maker shares it with an app that is gone
+        write(os.path.join(lib, "Application Support", "Google", "DriveFS", "cache.db"))
+        write(os.path.join(lib, "Application Support", "Google", "Chrome", "Default", "History"))
         old(self.root)
         self.saved = (mac_apps.FOLDER_MIN, mac_apps.bundle_installed, mac_apps.spotlight_last_used,
                       mac_apps.running_executables, mac_apps.owner_uid)
         mac_apps.FOLDER_MIN = 1
-        mac_apps.bundle_installed = lambda bid: not bid.lower().startswith("ru.keepcoder")
+        mac_apps.bundle_installed = lambda bid: not bid.lower().startswith(("ru.keepcoder", "com.google.drivefs"))
         mac_apps.spotlight_last_used = lambda p: None
         mac_apps.running_executables = lambda: []
         self.out = os.path.join(self.root, "out")
@@ -229,10 +280,23 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(self.app("Notes Pro")["lastActive"], None)
         self.assertTrue(self.app("Notes Pro")["idle"])
         left = self.doc["leftBehind"]
-        self.assertEqual([g["key"] for g in left], ["ru.keepcoder.Telegram"])
-        self.assertEqual(len(left[0]["folders"]), 2)
+        tg = next(g for g in left if g["key"] == "ru.keepcoder.Telegram")
+        self.assertEqual(len(tg["folders"]), 2)
         self.assertEqual(self.folder("Android/sdk")["protected"], "android")
         self.assertEqual(self.app("Docker")["protected"], "docker")
+
+    def test_a_shared_vendor_folder_splits_into_its_products(self):
+        parent = self.folder("Application Support/Google")
+        self.assertEqual(parent["protected"], "shared")
+        drive = self.folder("Application Support/Google/DriveFS")
+        self.assertEqual((drive["ownerKind"], drive["bundleId"]), ("gone", "com.google.drivefs"))
+        self.assertIn("com.google.drivefs", [g["key"] for g in self.doc["leftBehind"]])
+        # Chrome is installed somewhere this scan does not list: its folder stays in the locked parent row
+        self.assertNotIn("Application Support/Google/Chrome", [f["rel"] for f in self.doc["folders"]])
+        code, _, plan = self.remove(self.pick(drive["id"]), execute=True, trash=True)
+        self.assertEqual(code, 0)
+        self.assertTrue(os.path.exists(os.path.join(self.lib, "Application Support", "Google", "Chrome")))
+        self.assertFalse(os.path.exists(os.path.join(self.lib, "Application Support", "Google", "DriveFS")))
 
     def test_build_writes_the_scan_and_its_rows(self):
         out = os.path.join(self.root, "page")
@@ -245,7 +309,7 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(writes[0]["collection"], "appscans")
         self.assertEqual({w["doc_id"] for w in writes[1:]}, {"apps", "folders"})
         head = json.load(open(writes[0]["file_path"]))
-        self.assertEqual(head["worth"]["left"], ["ru.keepcoder.Telegram"])
+        self.assertIn("ru.keepcoder.Telegram", head["worth"]["left"])
         rows = json.load(open(writes[2]["file_path"]))["items"]
         self.assertIn("never removed", next(r for r in rows if r["rel"] == "Android/sdk")["why"].lower())
 
@@ -287,7 +351,7 @@ class EndToEndTest(unittest.TestCase):
         self.assertGreater(sum(i.get("freed", 0) for i in plan["remove"]), 0)
 
     def test_trash_moves_and_does_not_call_it_freed(self):
-        g = self.doc["leftBehind"][0]
+        g = next(g for g in self.doc["leftBehind"] if g["key"] == "ru.keepcoder.Telegram")
         code, out, plan = self.remove(self.pick(*g["folders"]), execute=True, trash=True)
         self.assertEqual(code, 0, out)
         trash = os.listdir(os.path.join(self.home, ".Trash"))
@@ -311,13 +375,69 @@ class EndToEndTest(unittest.TestCase):
         self.assertTrue(os.path.exists(bundle))
         self.assertEqual([i["path"] for i in plan["owner"]], [bundle])
 
-    def test_a_running_app_is_held(self):
+    def test_a_running_app_is_held_with_all_of_its_data(self):
         bundle = os.path.join(self.apps_dir, "Minecraft.app")
         mac_apps.running_executables = lambda: [bundle + "/Contents/MacOS/bin"]
-        _, _, plan = self.remove(self.pick(self.app("Minecraft")["id"]), execute=True, delete=True,
-                                 remove_user_data=True)
+        picks = self.pick(self.app("Minecraft")["id"])
+        self.remove(picks)
+        _, _, plan = self.remove(picks, execute=True, delete=True, remove_user_data=True)
         self.assertTrue(os.path.exists(bundle))
         self.assertIn("running now", next(i for i in plan["held"] if i["path"] == bundle)["because"])
+        self.assertEqual(plan["remove"], [])
+        self.assertTrue(os.path.exists(os.path.join(self.lib, "Preferences", "com.mojang.minecraftlauncher.plist")))
+        self.assertTrue(os.path.exists(os.path.join(self.lib, "Application Support", "minecraft", "saves")))
+
+    def test_a_system_owned_app_keeps_its_data_until_the_owner_removes_it(self):
+        bundle = os.path.join(self.apps_dir, "Minecraft.app")
+        mac_apps.owner_uid = lambda p: 0 if p == bundle else 501
+        _, _, plan = self.remove(self.pick(self.app("Minecraft")["id"]), execute=True, delete=True,
+                                 keep_user_data=True)
+        self.assertEqual(plan["remove"], [])
+        self.assertTrue(os.path.exists(os.path.join(self.lib, "Caches", "com.mojang.minecraftlauncher")))
+
+    def test_remove_user_data_covers_only_what_the_dry_run_showed(self):
+        picks = self.pick(self.app("Minecraft")["id"])
+        code, out, _ = self.remove(picks, execute=True, delete=True, remove_user_data=True)
+        self.assertEqual(code, 2)                       # no dry run yet: the owner was shown nothing
+        self.assertIn("not shown", out)
+        self.remove(picks)                              # the dry run lists saves/
+        code, out, _ = self.remove(picks, execute=True, delete=True, remove_user_data=True)
+        self.assertEqual(code, 0, out)
+        self.assertFalse(os.path.exists(os.path.join(self.lib, "Application Support", "minecraft")))
+
+    def test_a_live_path_in_other_letter_case_still_holds_the_folder(self):
+        live = os.path.join(self.root, "live.txt")
+        open(live, "w").write(os.path.join(self.lib, "Application Support", "Minecraft", "config") + "\n")
+        _, _, plan = self.remove(self.pick(self.app("Minecraft")["id"]), live_paths=live)
+        held = [i["path"] for i in plan["held"]]
+        self.assertIn(os.path.join(self.lib, "Application Support", "minecraft"), held)
+
+    def test_a_symlinked_folder_moves_as_the_link_and_its_target_stays(self):
+        mc = os.path.join(self.lib, "Application Support", "minecraft")
+        games = os.path.join(self.home, "Games", "minecraft")
+        os.makedirs(os.path.dirname(games))
+        os.rename(mc, games)
+        os.symlink(games, mc)
+        old(self.root)
+        t = time.time() - 3 * 3600
+        os.utime(mc, (t, t), follow_symlinks=False)
+        picks = self.pick(self.app("Minecraft")["id"])
+        code, out, plan = self.remove(picks, execute=True, delete=True, keep_user_data=True)
+        self.assertEqual(code, 0, out)
+        self.assertFalse(os.path.lexists(mc))
+        self.assertEqual(sorted(os.listdir(games)), ["bin", "config", "saves"])
+
+    def test_a_delete_that_fails_in_the_trash_is_not_counted_as_freed(self):
+        locked = os.path.join(self.lib, "Containers", "ru.keepcoder.Telegram", "Data")
+        os.chmod(locked, 0o555)
+        try:
+            folder = next(f for f in self.doc["folders"] if f["rel"] == "Containers/ru.keepcoder.Telegram")
+            code, out, plan = self.remove(self.pick(folder["id"]), execute=True, delete=True)
+            self.assertEqual(code, 1, out)
+            self.assertEqual(plan["remove"][0]["freed"], 0)
+        finally:
+            for dirpath, dirs, _ in os.walk(os.path.join(self.home, ".Trash")):
+                os.chmod(dirpath, 0o755)
 
 
 if __name__ == "__main__":

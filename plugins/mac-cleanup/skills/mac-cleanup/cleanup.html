@@ -39,7 +39,7 @@
       app: {id, name, path, bundleId?, version?, appStore?, systemOwned?, running?, bytes, dataBytes, companionBytes?,
             lastActive? (YYYY-MM-DD), lastSource?, idle?, folders?: [folder id], protected?, why?}
     appscans/<id>/rows/folders[-pN]  {key: "folders", order, part, parts, items: [folder]}
-      folder: {id, path, rel, area, bytes, modified?, owner?, ownerApp?, ownerKind: "app"|"gone"|"dev"|"macos"|
+      folder: {id, path, rel, area, bytes, modified?, owner?, ownerApp?, ownerKind: "app"|"shared"|"gone"|"dev"|"macos"|
                "android"|"unknown", kind: "cache"|"data"|"tool"|"system", bundleId?, note?, protected?, why?}
 
   What the page writes there: appscans/<id>.picks[<app or folder id>] = {pick: "remove"|"", at}, and doneAt.
@@ -373,7 +373,7 @@ details[open] > summary > .caret { transform: rotate(90deg); }
   <section class="card0 empty" id="empty" hidden><h2 id="emptyh"></h2><p id="emptyp"></p></section>
   </div>
   <div class="mode" id="appsmode" hidden>
-    <section class="card0 head" aria-labelledby="ah1">
+    <section class="card0 head" id="ahead" aria-labelledby="ah1" hidden>
       <div class="crumbs"><span id="ahost"></span><span id="awhen"></span><select id="ascanpick" aria-label="Scan" hidden></select>
         <span class="status" id="astatus"><i></i><span id="astatustext"></span></span></div>
       <div><h1 id="ah1"></h1></div>
@@ -521,6 +521,7 @@ const STRINGS = {
   tipData: "What the app keeps for you: settings, libraries, saves, media.",
   tipTool: "A developer tool's own files.", tipSystem: "macOS keeps it.",
   tipGone: "No installed app owns this any more.",
+  sharedNote: "Several apps from this maker write here, so it never goes with one of them.",
   ownerUnknown: "Owner not known",
   lastChanged: "last changed",
   restRow: "Everything else here", restSub: "folders under 50 MB each",
@@ -1196,7 +1197,7 @@ function aFolderRow(f, max) {
       h("div", { class: "ameta" }, aKindPill(f), owner ? h("span", { text: owner }) : null,
         f.protected ? h("span", { class: "pill accent quiet", "data-tip": f.why || "", text: t("kept") }) : null,
         t("withApp") ? h("span", { class: "pill crit with", "data-tip": t("tipWithApp"), text: t("withApp"), hidden: true }) : null),
-      f.note ? h("div", { class: "anote", text: f.note }) : null),
+      (f.note || (f.ownerKind === "shared" && !f.protected && t("sharedNote"))) ? h("div", { class: "anote", text: f.note || t("sharedNote") }) : null),
     h("div", { class: "acell-bar" },
       h("div", { class: "abar", "aria-hidden": "true" }, h("i", { class: tone, style: "width:" + ((100 * f.bytes) / max).toFixed(2) + "%" })),
       h("div", { class: "asz" }, h("b", { text: size(f.bytes) }))),
@@ -1352,7 +1353,7 @@ $("ascanpick").addEventListener("change", (e) => { location.hash = e.target.valu
 
 /* ---- loading ---- */
 function aEmpty(body) {
-  for (const id of ["worthbox", "agbar", "appsbox", "libbox", "anomatch"]) $(id).hidden = true;
+  for (const id of ["ahead", "worthbox", "agbar", "appsbox", "libbox", "anomatch", "afoot"]) $(id).hidden = true;
   $("libgroups").replaceChildren();
   say($("aemptyh"), t("aEmptyHead")); say($("aemptyp"), body || t("aEmptyBody"));
   $("aempty").hidden = false;
@@ -1370,11 +1371,12 @@ function openAppScan(id) {
   Object.assign(A, { id, scan: null, rowDocs: {}, apps: [], folders: [], appById: {}, folderById: {}, picks: {}, pending: {}, inflight: {}, openAreas: null });
   let gotRows = false;
   A.unsubScan = state.db.doc("appscans/" + id).onSnapshot((snap) => {
-    if (!snap.exists) { aEmpty(t("loadFail")); return; }
+    if (!snap.exists) { aMissing(id); return; }
     const first = !A.scan;
     A.scan = snap.data();
     A.picks = A.scan.picks || {};
     $("aempty").hidden = true;
+    $("ahead").hidden = false;
     $("agbar").hidden = false;
     aRenderHead();
     if (first && gotRows) aRenderAll(); else aSync();
@@ -1386,6 +1388,19 @@ function openAppScan(id) {
     gotRows = true;
     if (A.scan) aRenderAll();
   }, () => aEmpty(t("loadFail")));
+}
+/* An id not seen at load that is not an apps scan may be a disk scan published since (a host named "apps-…"). */
+async function aMissing(id) {
+  try {
+    const snap = await state.db.doc("scans/" + id).get();
+    if (snap.exists && A.id === id) {
+      state.scans = [snap.data()].concat(state.scans.filter((s) => s.id !== id));
+      A.id = null;
+      route();
+      return;
+    }
+  } catch (e) { /* fall through to the empty state */ }
+  if (A.id === id) aEmpty(t("loadFail"));
 }
 function aRenderPicker() {
   const sel = $("ascanpick");
@@ -1416,17 +1431,19 @@ function showMode(mode) {
 function route() {
   if (!state.db) return;
   const want = decodeURIComponent(location.hash.slice(1));
-  const apps = want === "apps" || want.startsWith("apps-") || (!want && !state.scans.length && A.list.length > 0);
+  const knownDisk = state.scans.some((s) => s.id === want), knownApps = A.list.some((s) => s.id === want);
+  const apps = !knownDisk && (want === "apps" || knownApps || want.startsWith("apps-") ||
+    (!want && !state.scans.length && A.list.length > 0));
   showMode(apps ? "apps" : "disk");
   if (apps) {
-    const id = A.list.some((s) => s.id === want) ? want : want.startsWith("apps-") ? want : (A.list[0] && A.list[0].id) || "";
+    const id = want === "apps" || !want ? (A.list[0] && A.list[0].id) || "" : want;
     if (!id) { aEmpty(); return; }
     if (id !== A.id) openAppScan(id);
     aRenderPicker();
     return;
   }
   const disk = want === "disk" ? "" : want;
-  const id = (disk && state.scans.some((s) => s.id === disk)) ? disk : (state.scans[0] && state.scans[0].id) || disk;
+  const id = disk || (state.scans[0] && state.scans[0].id) || "";   // an id published after load opens too
   if (!id) { showEmpty(t("emptyHead"), t("emptyBody")); return; }
   if (id !== state.scanId) { state.scan = null; openScan(id); }
   renderScanPicker();

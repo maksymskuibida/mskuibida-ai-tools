@@ -143,10 +143,14 @@ of the same **Mac cleanup** page; the script is `$SC/mac_apps.py`.
    saved state, HTTP storage, WebKit, group containers), or "now" when it runs. Spotlight's
    `kMDItemLastUsedDate` counts only when it is not a re-index stamp: a re-index stamps many apps within minutes,
    and that date says nothing about use. If the printed `stampDays` misses a re-index the owner knows of, pass
-   `--reindex-day YYYY-MM-DD`. Folders map to an app by bundle id, app name or vendor (`Google` is Chrome,
-   `JetBrains` the IDE); a folder named for a bundle id that Spotlight (`mdfind`) finds nowhere is **left behind**.
+   `--reindex-day YYYY-MM-DD`. Folders map to an app by bundle id (the most specific installed id wins: Chrome Canary's
+   folders are not Chrome's), app name or product name. A vendor folder several apps write to (`Google`,
+   `JetBrains`) is **shared**: shown with the vendor's apps, never removed with one of them. A folder named for a
+   bundle id that Spotlight (`mdfind`) finds nowhere is **left behind**. Web apps (Chrome's, Safari's "Add to
+   Dock") own no Library folder.
 2. **Look, then build.** Read `apps.json`. For the biggest folders, and every folder with no owner, look inside
-   and write a note (what it holds, who wrote it) to `$OUT/apps/notes.json`: `{"Application Support/minecraft":
+   and write a note (what it holds, who wrote it) to `$OUT/apps/notes.json`, and two to four lines on where the
+   space is and what is idle to `$OUT/apps/summary.md` (both optional; `build` skips a file that is not there): `{"Application Support/minecraft":
    {"note": "Worlds and mods of the Java edition; the launcher is gone", "owner": "Minecraft"}}`. Then:
 
    ```bash
@@ -178,7 +182,11 @@ of the same **Mac cleanup** page; the script is `$SC/mac_apps.py`.
    - **Trash or delete permanently** (`--trash` / `--delete`). The Trash keeps what was moved until it is emptied,
      so nothing is freed on disk yet: say so.
 
-   `--execute` refuses to start until both are answered. System-owned bundles (owner uid 0, as App Store apps
+   `--execute` refuses to start until both are answered, and `--remove-user-data` covers only the folders the
+   last dry run listed: if the re-check finds one the owner was not shown, it refuses; run the dry run again and
+   ask. An app whose bundle stays (running, system-owned, held, refused) keeps all of its data: everything else of
+   that pick is held with "remove the app first, then run again". A symlink in the Library moves as the link; its
+   target is never entered. System-owned bundles (owner uid 0, as App Store apps
    are) and any bundle macOS refuses to move are the owner's to drag to the Trash in Finder; list them.
 5. **Report** per item what was moved or deleted, measured before and after, never from the plan.
 
@@ -198,3 +206,4 @@ of the same **Mac cleanup** page; the script is `$SC/mac_apps.py`.
 - Never decide about user-created data (worlds, saves, mods, screenshots, projects) inside a picked folder: ask
   about it separately, by name and size, before anything is removed, and ask Trash or delete permanently.
 - Never count something moved to the Trash as freed: it is freed when the Trash is emptied.
+- Never remove an app's data while its bundle stays, and never remove a shared vendor folder with one app.

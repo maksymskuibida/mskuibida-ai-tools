@@ -52,19 +52,33 @@ FOLDER_MIN = 50 * 1000 ** 2
 IDLE_DAYS = 90
 STAMP_SHARE, STAMP_MIN = 0.2, 5     # a Spotlight "last used" day this many apps share is a re-index, not use
 
-# A Library folder named for a vendor or a product, not a bundle id: the bundle ids that own it, first installed wins.
+# A Library folder named for one product, not a bundle id: the bundle ids that own it, first installed wins.
 VENDORS = {
-    "google": ["com.google.Chrome", "com.google.Chrome.beta", "com.google.Chrome.canary"],
-    "jetbrains": ["com.jetbrains.pycharm", "com.jetbrains.pycharm.ce", "com.jetbrains.intellij",
-                  "com.jetbrains.intellij.ce", "com.jetbrains.WebStorm", "com.jetbrains.goland",
-                  "com.jetbrains.rider", "com.jetbrains.CLion", "com.google.android.studio", "com.jetbrains.toolbox"],
     "wineskin": ["com.paulthetall.portingkit"],
     "codex": ["com.openai.codex"],
     "telegram desktop": ["com.tdesktop.Telegram"],
     "mozilla": ["org.mozilla.firefox"], "firefox": ["org.mozilla.firefox"],
     "bravesoftware": ["com.brave.Browser"], "microsoft edge": ["com.microsoft.edgemac"],
-    "code": ["com.microsoft.VSCode"], "xcode": ["com.apple.dt.Xcode"], "coresimulator": ["com.apple.dt.Xcode"],
+    "code": ["com.microsoft.VSCode"], "xcode": ["com.apple.dt.Xcode"],
     "zoom.us": ["us.zoom.xos"], "discord": ["com.hnc.Discord"], "spotify": ["com.spotify.client"],
+}
+# A vendor's folder several of its apps write to (Chrome, Drive and Android Studio all use Application Support/Google):
+# shown with the vendor's installed apps, never removed with one of them. Values are bundle-id prefixes.
+SHARED_VENDORS = {
+    "google": ("com.google.",),
+    "jetbrains": ("com.jetbrains.", "com.google.android.studio"),
+}
+# Inside a shared vendor folder, each product's own subfolder (version digits dropped: PyCharm2025.2 is "pycharm"):
+# a row of its own that goes with that product's app.
+SHARED_PRODUCTS = {
+    "google": {"chrome": "com.google.Chrome", "chrome beta": "com.google.Chrome.beta",
+               "chrome canary": "com.google.Chrome.canary", "drivefs": "com.google.drivefs",
+               "androidstudio": "com.google.android.studio"},
+    "jetbrains": {"pycharm": "com.jetbrains.pycharm", "pycharmce": "com.jetbrains.pycharm.ce",
+                  "intellijidea": "com.jetbrains.intellij", "ideaic": "com.jetbrains.intellij.ce",
+                  "webstorm": "com.jetbrains.WebStorm", "goland": "com.jetbrains.goland",
+                  "rider": "com.jetbrains.rider", "clion": "com.jetbrains.CLion", "datagrip": "com.jetbrains.datagrip",
+                  "toolbox": "com.jetbrains.toolbox", "androidstudio": "com.google.android.studio"},
 }
 DEV_TOOLS = {
     "pypoetry", "cocoapods", "bun", "homebrew", "ms-playwright", "puccinialin", "dotslash", "org.swift.swiftpm",
@@ -82,6 +96,7 @@ PROTECTED_REASONS = {
     "docker": "Docker's disk image: shared test containers live in it. Never removed here.",
     "simulators": "Simulators: remove them one runtime at a time from the whole-disk scan (xcrun simctl).",
     "macos": "macOS keeps this. Remove only what the whole-disk scan offers for it.",
+    "shared": "Several apps from this maker keep data here. Each app's part is its own row and goes with that app.",
 }
 DOCKER_BIDS = ("com.docker.docker", "group.com.docker")
 
@@ -91,7 +106,9 @@ USER_DATA = {"saves", "worlds", "mods", "resourcepacks", "shaderpacks", "screens
              "photo books", "designs"}
 USER_DATA_DEPTH = 3
 
-BID_RE = re.compile(r"^(?:[A-Z0-9]{10}\.|group\.)?([A-Za-z][\w-]*(?:\.[\w-]+){2,})$")
+BID_RE = re.compile(r"^(?P<team>[A-Z0-9]{10}\.)?(?P<group>group\.)?(?P<core>[A-Za-z][\w-]*(?:\.[\w-]+)+)$")
+SAFE_BID = re.compile(r"^[A-Za-z0-9][\w-]*(?:\.[\w-]+)+$")
+SHIM_RE = re.compile(r"\.(?:app|webapp)\.", re.I)
 
 
 def today():
@@ -199,37 +216,75 @@ def is_stamp(d, stamps):
     return stamp_window(d) in stamps or day in stamps
 
 
-def own_files(home, bid, name):
+def own_files(home, bid, name, others=()):
     """The files an app rewrites when it runs: the candidates whose mtime says when it last did."""
     lib = os.path.join(home, "Library")
     c = []
-    if bid:
+    if safe_bid(bid):
         c += [os.path.join(lib, "Preferences", bid + ".plist"), os.path.join(lib, "Containers", bid),
               os.path.join(lib, "Caches", bid), os.path.join(lib, "Application Support", bid),
               os.path.join(lib, "Saved Application State", bid + ".savedState"),
               os.path.join(lib, "HTTPStorages", bid), os.path.join(lib, "WebKit", bid)]
-        c += group_containers(lib, bid)
-    if name:
+        c += group_containers(lib, bid, others)
+    if safe_name(name):
         c.append(os.path.join(lib, "Application Support", name))
     return [p for p in c if os.path.lexists(p)]
 
 
-def group_containers(lib, bid):
+def safe_bid(bid):
+    """A bundle id that can be joined onto a Library folder: dotted plain words, no "..", no "/"."""
+    return bool(bid and SAFE_BID.match(bid))
+
+
+def safe_name(name):
+    return bool(name) and "/" not in name and name not in (".", "..")
+
+
+def is_shim(bid):
+    """A browser's web app (Chrome's "com.google.Chrome.app.<id>", Safari's "com.apple.Safari.WebApp.<uuid>"): it
+    shares a name with a real app but none of its data."""
+    return bool(bid and SHIM_RE.search(bid))
+
+
+def group_containers(lib, bid, others=()):
     gc = os.path.join(lib, "Group Containers")
     try:
         names = os.listdir(gc)
     except OSError:
         return []
-    return [os.path.join(gc, n) for n in names if owns(bid, n)]
+    return [os.path.join(gc, n) for n in names if owns(bid, n, others)]
 
 
-def owns(bid, name):
-    """A Library entry named for this bundle id: the id itself, team- or group-prefixed, or a sub-id of it."""
+def bid_core(name):
+    """(core bundle id, prefixed) of a Library entry named for a bundle id, or (None, False). A team id or "group."
+    prefix may come before it, or both; an unprefixed name needs three parts, so "zoom.us" is not an id."""
     m = BID_RE.match(name)
-    if not m or not bid:
-        return name.lower() == (bid or "").lower()
-    core, b = m.group(1).lower(), bid.lower()
-    return core == b or core.startswith(b + ".")
+    if not m:
+        return None, False
+    prefixed = bool(m.group("team") or m.group("group"))
+    core = m.group("core")
+    if core.count(".") < 2 and not prefixed:
+        return None, False
+    return core, prefixed
+
+
+def owns(bid, name, others=()):
+    """A Library entry named for this bundle id: the id itself, team- or group-prefixed, or a sub-id of it, unless a
+    more specific installed id (in others) claims it: Chrome does not own Chrome Canary's folders. A prefixed parent
+    id ("group.com.docker") belongs to the one installed app under it."""
+    if not bid:
+        return False
+    b = bid.lower()
+    core, prefixed = bid_core(name)
+    if core is None:
+        return name.lower() == b
+    c = core.lower()
+    rest = [o.lower() for o in others if o and o.lower() != b]
+    if c == b or c.startswith(b + "."):
+        return not any(len(o) > len(b) and (c == o or c.startswith(o + ".")) for o in rest)
+    if prefixed and b.startswith(c + "."):
+        return not any(o.startswith(c + ".") for o in rest)
+    return False
 
 
 def newest_mtime(paths):
@@ -279,9 +334,10 @@ def is_idle(app, now=None, days=IDLE_DAYS):
     return not last or dt.date.fromisoformat(last) < now - dt.timedelta(days=days)
 
 
-def companions(home, bid, name):
-    """What an app leaves in ~/Library besides its big folders: removed with the app. Existing paths only."""
-    if not bid:
+def companions(home, bid, name, others=()):
+    """What an app leaves in ~/Library besides its big folders: removed with the app. Existing paths only, each one
+    directly inside its Library folder, whatever the bundle id says."""
+    if not safe_bid(bid):
         return []
     lib = os.path.join(home, "Library")
     c = [os.path.join(lib, "Preferences", bid + ".plist"), os.path.join(lib, "Containers", bid),
@@ -290,19 +346,21 @@ def companions(home, bid, name):
          os.path.join(lib, "HTTPStorages", bid), os.path.join(lib, "HTTPStorages", bid + ".binarycookies"),
          os.path.join(lib, "WebKit", bid), os.path.join(lib, "Logs", bid),
          os.path.join(lib, "Application Support", bid)]
-    c += group_containers(lib, bid)
-    if name:
+    c += group_containers(lib, bid, others)
+    if safe_name(name):
         c.append(os.path.join(lib, "Application Support", name))
+    c = [p for p in c if os.path.dirname(os.path.dirname(os.path.normpath(p))) == lib]
     return [p for p in c if os.path.lexists(p)]
 
 
-def own_companions(home, app, folders):
+def own_companions(home, app, folders, others=()):
     """An app's companions, less any Library folder the page shows under another owner: a Chrome web app named
     "Claude" must not take the Claude app's Application Support/Claude with it."""
-    others = [f["path"].lower() for f in folders if f.get("ownerApp") != app["id"]]
-    shim = ".app." in (app.get("bundleId") or "")
-    return [p for p in companions(home, app.get("bundleId"), None if shim else app["name"])
-            if not any(under(p.lower(), o) for o in others)]
+    mine = [f["path"].lower() for f in folders if f.get("ownerApp") == app["id"]]
+    taken = [f["path"].lower() for f in folders if f.get("ownerApp") != app["id"]]
+    shim = is_shim(app.get("bundleId"))
+    return [p for p in companions(home, app.get("bundleId"), None if shim else app["name"], others)
+            if p.lower() in mine or not any(under(p.lower(), o) for o in taken)]
 
 
 # ---------------------------------------------------------------------------- Library folders
@@ -318,15 +376,21 @@ def read_du(text):
 
 def classify(area, name, apps, is_installed=None):
     """Who a Library folder belongs to and what kind of thing it is.
-    Returns {owner, ownerApp (app id), ownerKind: app|gone|dev|macos|android|unknown, kind, bundleId?, protected?}."""
+    Returns {owner, ownerApp (app id), ownerKind: app|shared|gone|dev|macos|android|unknown, kind, bundleId?,
+    protected?}. ownerApp is set only when removing that app may take the folder: never for a vendor's folder that
+    several apps share, never for a protected folder of an app that is not protected itself."""
     low = name.lower()
-    by_bid = [(a["bundleId"], a) for a in apps if a.get("bundleId")]
+    real = [a for a in apps if not is_shim(a.get("bundleId"))]
+    by_bid = [(a["bundleId"], a) for a in real if a.get("bundleId")]
+    bids = [b for b, _ in by_bid]
     kind = {"Caches": "cache", "Logs": "cache", "pnpm": "cache", "Android": "tool", "Developer": "tool",
             "Metadata": "system", "Mail": "data"}.get(area, "data")
     out = {"kind": kind}
 
     def app_owner(a):
         out.update(owner=a["name"], ownerApp=a["id"], ownerKind="app")
+        if out.get("protected") and not a.get("protected"):
+            del out["ownerApp"]         # shown as the app's, but never removed with it
         return out
 
     if area == "Android":
@@ -334,28 +398,28 @@ def classify(area, name, apps, is_installed=None):
         return out
     if low.startswith(DOCKER_BIDS) or any(owns(b, name) for b in DOCKER_BIDS):
         out["protected"] = "docker"
-    m = BID_RE.match(name)
-    core = m.group(1) if m else None
-    if core and (core.lower().startswith("com.apple.")):
+    core, _ = bid_core(name)
+    for bid, a in by_bid:
+        if owns(bid, name, bids):
+            return app_owner(a)
+    if core and core.lower().startswith("com.apple."):
         out.update(owner="macOS", ownerKind="macos", kind="system" if kind != "cache" else kind, protected="macos")
         return out
-    for bid, a in by_bid:
-        if owns(bid, name):
-            return app_owner(a)
-    for a in apps:
-        if ".app." in (a.get("bundleId") or ""):
-            continue                    # a browser's web-app shim ("Claude" from Chrome) owns no Library folder
+    for a in real:
         n = a["name"].lower()
         if low == n or (len(n) >= 4 and re.match(re.escape(n) + r"[-_. ]", low)):
             return app_owner(a)
+    if area == "Developer" and low == "coresimulator":
+        xcode = next((a for b, a in by_bid if b == "com.apple.dt.Xcode"), None)
+        out.update(owner=xcode["name"] if xcode else "Developer tools", ownerKind="dev", protected="simulators")
+        return out
     for bid_choice in VENDORS.get(low, []):
         a = next((a for b, a in by_bid if b.lower() == bid_choice.lower()), None)
         if a:
-            if area == "Developer" and low == "coresimulator":
-                out["protected"] = "simulators"
             return app_owner(a)
-    if area == "Developer" and low == "coresimulator":
-        out.update(owner="Developer tools", ownerKind="dev", protected="simulators")
+    if low in SHARED_VENDORS:
+        users = [a["name"] for b, a in by_bid if any(b.lower().startswith(p) for p in SHARED_VENDORS[low])]
+        out.update(owner=", ".join(users[:3]) or name, ownerKind="shared")   # the page says why no app owns it
         return out
     if area in ("Metadata", "Mail") or low in MACOS_NAMES:
         out.update(owner="macOS", ownerKind="macos", kind="data" if area == "Mail" else "system", protected="macos")
@@ -363,6 +427,11 @@ def classify(area, name, apps, is_installed=None):
     if area in ("pnpm", "Developer") or low in DEV_TOOLS:
         out.update(owner="Developer tools", ownerKind="dev", kind="cache" if area != "Developer" else "tool")
         return out
+    if core:
+        parent = next((a for b, a in by_bid if b.lower().startswith(core.lower() + ".")), None)
+        if parent:                      # named for the parent id of an installed app: not gone, not its own
+            out.update(owner=parent["name"], ownerKind="unknown")
+            return out
     if core and is_installed is not None:
         found = is_installed(core)
         if not found:
@@ -375,13 +444,35 @@ def classify(area, name, apps, is_installed=None):
     return out
 
 
+def product_of(vendor, name):
+    """The bundle id a shared vendor folder's subfolder belongs to (Google/Chrome, JetBrains/PyCharm2025.2), or None."""
+    key = re.sub(r"[\d.]+$", "", name.lower()).strip()
+    return SHARED_PRODUCTS.get(vendor.lower(), {}).get(key)
+
+
+def classify_product(area, vendor, name, apps, is_installed=None):
+    """A product's subfolder in a shared vendor folder: its app's, or left behind when that app is gone."""
+    bid = product_of(vendor, name)
+    if not bid:
+        return None
+    kind = {"Caches": "cache", "Logs": "cache"}.get(area, "data")
+    a = next((a for a in apps if (a.get("bundleId") or "").lower() == bid.lower()), None)
+    if a:
+        return {"kind": kind, "owner": a["name"], "ownerApp": a["id"], "ownerKind": "app"}
+    if is_installed is not None and not is_installed(bid):
+        return {"kind": kind, "owner": name, "ownerKind": "gone", "bundleId": bid}
+    return None
+
+
 def bundle_installed(bid):
-    """Where Spotlight finds a bundle with this id, or one it is a sub-id of (a helper's id); None when nowhere."""
-    if not re.match(r"^[\w.-]+$", bid):
+    """Where Spotlight finds a bundle with this id, one it is a sub-id of (a helper's id) or one under it; None when
+    nowhere."""
+    if not safe_bid(bid):
         return "?"                      # not a plain id: never call it gone
     parts = bid.split(".")
-    for n in range(len(parts), 2, -1):
-        hit = run(["mdfind", f"kMDItemCFBundleIdentifier == '{'.'.join(parts[:n])}'"], timeout=30).strip()
+    queries = [".".join(parts[:n]) for n in range(len(parts), 2, -1)] + [bid + ".*"]
+    for q in queries:
+        hit = run(["mdfind", f"kMDItemCFBundleIdentifier == '{q}'"], timeout=30).strip()
         if hit:
             return hit.splitlines()[0]
     return None
@@ -391,7 +482,7 @@ def left_behind(folders):
     """Folders whose app is gone, one entry per bundle id, largest first."""
     groups = {}
     for f in folders:
-        if f.get("ownerKind") != "gone":
+        if f.get("ownerKind") != "gone" or f.get("protected"):
             continue
         g = groups.setdefault(f["bundleId"].lower(), {"key": f["bundleId"], "name": f["owner"], "bytes": 0,
                                                       "modified": "", "folders": []})
@@ -416,6 +507,21 @@ def dedupe_paths(paths):
 
 # ---------------------------------------------------------------------------- collect
 
+def split_shared(area, path, parent, apps, installed):
+    """Rows for the products inside a shared vendor folder, each of FOLDER_MIN or more."""
+    r = subprocess.run(["du", "-k", "-d", "1", path], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    rows = []
+    for p, b in sorted(read_du(r.stdout).items(), key=lambda kv: -kv[1]):
+        if os.path.dirname(p) != path or b < FOLDER_MIN:
+            continue
+        name = os.path.basename(p)
+        who = classify_product(area, os.path.basename(path), name, apps, installed)
+        if who:
+            rows.append(dict({"id": pick_id("lib", p), "path": p, "rel": parent["rel"] + "/" + name, "area": area,
+                              "bytes": b, "modified": modified_day(p), "note": ""}, **who))
+    return rows
+
+
 def cmd_collect(args):
     home = os.path.abspath(os.path.expanduser(args.home or "~"))
     now = dt.date.fromisoformat(args.today) if args.today else today()
@@ -433,17 +539,20 @@ def cmd_collect(args):
                      "version": info["version"], "appStore": info["appStore"],
                      "systemOwned": info["uid"] == 0, "running": is_running(p, exes),
                      "bytes": 0 if info["symlink"] else sizes.get(p, 0), "spotlight": spotlight_last_used(p)})
+    bids = [a["bundleId"] for a in apps if a["bundleId"] and not is_shim(a["bundleId"])]
     stamps = stamp_days([a["spotlight"] for a in apps])
     if args.reindex_day:
         stamps |= {dt.date.fromisoformat(d) for d in args.reindex_day}   # a whole day, by the owner's word
     for a in apps:
-        shim = ".app." in (a["bundleId"] or "")     # a browser's web app: the browser's files are not its own
-        files = newest_mtime(own_files(home, a["bundleId"], None if shim else a["name"]))
+        shim = is_shim(a["bundleId"])     # a browser's web app: the browser's files are not its own
+        files = newest_mtime(own_files(home, a["bundleId"], None if shim else a["name"], bids))
         a["lastActive"], a["lastSource"] = last_active(a["running"], files, a["spotlight"], stamps, now)
         a["spotlight"] = a["spotlight"].isoformat() if a["spotlight"] else None
         a["idle"] = is_idle(a, now)
         if a["bundleId"] in DOCKER_BIDS:
             a["protected"] = "docker"
+        elif (a["bundleId"] or "").lower().startswith("com.apple.") and not a["appStore"]:
+            a["protected"] = "macos"      # Safari and the like: part of macOS, not an app to remove
 
     # One du over the Library to depth 2: the Library, each area, and each folder in an area.
     lib_err = os.path.join(args.out, "library.err")
@@ -471,6 +580,11 @@ def cmd_collect(args):
             f = {"id": pick_id("lib", p), "path": p, "rel": area + "/" + name, "area": area, "bytes": b,
                  "modified": modified_day(p), "note": ""}
             f.update(classify(area, name, apps, installed))
+            if f["ownerKind"] == "shared":
+                parts = split_shared(area, p, f, apps, installed)
+                if parts:
+                    f.update(bytes=max(0, b - sum(c["bytes"] for c in parts)), protected="shared")
+                    folders += parts
             folders.append(f)
             listed += b
         areas.append({"key": area, "path": ap, "bytes": lsizes[ap], "rest": max(0, lsizes[ap] - listed)})
@@ -481,9 +595,15 @@ def cmd_collect(args):
             by_app[f["ownerApp"]].append(f)
     for a in apps:
         mine = by_app.get(a["id"], [])
+        # an app's own big folders (Google/Chrome holds Chrome's profile) show use too
+        if mine and not a["running"]:
+            seen = newest_mtime([f["path"] for f in mine])
+            if seen and (not a["lastActive"] or seen.date().isoformat() > a["lastActive"]):
+                a["lastActive"], a["lastSource"] = seen.date().isoformat(), "files"
+                a["idle"] = is_idle(a, now)
         a["folders"] = [f["id"] for f in mine]
         mapped = [f["path"] for f in mine]
-        small = [p for p in own_companions(home, a, folders)
+        small = [p for p in own_companions(home, a, folders, bids)
                  if not any(under(p.lower(), m.lower()) for m in mapped)]
         small_bytes = sum(read_du(run(["du", "-sk"] + small)).values()) if small else 0
         a["companionBytes"] = small_bytes
@@ -493,8 +613,7 @@ def cmd_collect(args):
                      if "Operation not permitted" in l or "Permission denied" in l})
     doc = {"host": args.host or socket.gethostname().split(".")[0], "collectedAt": dt.datetime.now().astimezone()
            .isoformat(timespec="seconds"), "today": now.isoformat(), "home": home, "appDirs": app_dirs,
-           "idleDays": IDLE_DAYS, "stampDays": sorted({(d if isinstance(d, dt.date) and not isinstance(d, dt.datetime)
-                                                else d.date()).isoformat() for d in stamps}),
+           "idleDays": IDLE_DAYS, "stampDays": sorted({local_day(d).isoformat() for d in stamps}),
            "libTotal": lsizes.get(lib, 0), "appsTotal": sum(a["bytes"] for a in apps),
            "apps": sorted(apps, key=lambda a: -(a["bytes"] + a["dataBytes"])),
            "folders": folders, "areas": sorted(areas, key=lambda a: -a["bytes"]),
@@ -507,6 +626,13 @@ def cmd_collect(args):
     return 0
 
 
+def local_day(d):
+    """A stamp's day where the owner lives: a window is naive UTC, a --reindex-day is already a local day."""
+    if isinstance(d, dt.datetime):
+        return d.replace(tzinfo=dt.timezone.utc).astimezone().date()
+    return d
+
+
 def modified_day(path):
     t = newest_mtime([path])
     return t.date().isoformat() if t else None
@@ -516,7 +642,7 @@ def modified_day(path):
 
 def cmd_build(args):
     doc = json.load(open(args.apps))
-    notes = json.load(open(args.notes)) if args.notes else {}
+    notes = json.load(open(args.notes)) if args.notes and os.path.exists(args.notes) else {}
     for f in doc["folders"]:
         n = notes.get(f["rel"]) or {}
         if n.get("note"):
@@ -532,7 +658,7 @@ def cmd_build(args):
             a["why"] = PROTECTED_REASONS[a["protected"]]
     apps, folders = doc["apps"], doc["folders"]
     idle = [a for a in apps if a.get("idle") and not a.get("protected")]
-    left = doc.get("leftBehind") or left_behind(folders)
+    left = left_behind(folders)     # after the notes, so a card carries the owner name the agent gave
 
     host = args.host or doc.get("host") or "mac"
     stamp = dt.datetime.now().strftime("%Y%m%dT%H%M")
@@ -548,7 +674,7 @@ def cmd_build(args):
         "worth": {"left": [g["key"] for g in left[:3]],
                   "idle": [a["id"] for a in sorted(idle, key=lambda a: -(a["bytes"] + a["dataBytes"]))[:4]]},
         "denied": doc.get("denied", [])[:20],
-        "summary": open(args.summary_file).read() if args.summary_file else "",
+        "summary": open(args.summary_file).read() if args.summary_file and os.path.exists(args.summary_file) else "",
         "status": "open",
     }
     os.makedirs(args.out, exist_ok=True)
@@ -635,10 +761,12 @@ def trash_dest(home, name):
     return dest
 
 
-def take_away(path, home, to_trash):
+def take_away(path, home, to_trash, label=None):
     """Move path to the Trash; for a permanent delete, move it first and delete it there, so a removal that
-    macOS refuses halfway never leaves half an app behind. Returns (None, where) or (error, None)."""
-    dest = trash_dest(home, os.path.basename(path) if to_trash else os.path.basename(path) + " (removing)")
+    macOS refuses halfway never leaves half an app behind. Returns (None, where) or (error, where): where is the
+    Trash path when something is left there (a Trash move, or a delete that failed after the move)."""
+    name = label or os.path.basename(path)
+    dest = trash_dest(home, name if to_trash else name + " (removing)")
     try:
         os.rename(path, dest)
     except OSError as exc:
@@ -653,45 +781,84 @@ def take_away(path, home, to_trash):
         else:
             os.remove(dest)
     except OSError as exc:
-        return (f"moved to the Trash but not deleted there ({exc}); empty the Trash to finish", None)
+        return (f"moved to the Trash but not deleted there ({exc}); empty the Trash to finish", dest)
     return (None, None)
 
 
-def remove_except(path, kept, home, to_trash):
-    """Take away everything in path except the kept subfolders (and the folders on the way to them)."""
+def remove_except(path, kept, home, to_trash, root=None):
+    """Take away everything in path except the kept subfolders (and the folders on the way to them). Never follows
+    a symlink: a linked folder is only ever moved as the link."""
+    root = root or path
     errors, moved = [], []
+    if os.path.islink(path) or not os.path.isdir(path):
+        return [f"{path}: not a plain folder; left as it is"], moved
     kept_l = [k.lower() for k in kept]
     for e in sorted(os.listdir(path)):
         c = os.path.join(path, e)
         cl = c.lower()
         if cl in kept_l:
             continue
-        if any(k.startswith(cl + "/") for k in kept_l):
-            sub_err, sub_moved = remove_except(c, [k for k in kept if k.lower().startswith(cl + "/")], home, to_trash)
+        if any(k.startswith(cl + "/") for k in kept_l) and not os.path.islink(c):
+            sub_err, sub_moved = remove_except(c, [k for k in kept if k.lower().startswith(cl + "/")], home,
+                                               to_trash, root)
             errors += sub_err
             moved += sub_moved
             continue
-        err, where = take_away(c, home, to_trash)
+        label = " - ".join([os.path.basename(root)] + os.path.relpath(c, root).split(os.sep))
+        err, where = take_away(c, home, to_trash, label)
         if err:
             errors.append(f"{c}: {err}")
-        elif where:
+        if where:
             moved.append(where)
     return errors, moved
 
 
-def allowed(p, home, app_dirs):
-    """Only an app bundle in an app folder, or a folder or file inside one of ~/Library's folders."""
-    if p.endswith(".app"):
-        parent = os.path.dirname(p)
-        return any(parent == d or os.path.dirname(parent) == d for d in app_dirs)
-    lib = os.path.join(home, "Library") + "/"
-    return p.startswith(lib) and p[len(lib):].count("/") >= 1
+def allowed(p, home, app_dirs, role=None):
+    """Only an app bundle (role "bundle") in an app folder or one level below it, or a folder or file inside one of
+    ~/Library's folders, reached without a symlink on the way (the item itself may be one: only the link moves)."""
+    parent = os.path.dirname(p)
+    try:
+        real_parent = os.path.realpath(parent)
+    except OSError:
+        return False
+    if role == "bundle":
+        if not p.endswith(".app"):
+            return False
+        for d in app_dirs:
+            if parent == d:
+                want = os.path.realpath(d)
+            elif os.path.dirname(parent) == d:
+                want = os.path.join(os.path.realpath(d), os.path.basename(parent))
+            else:
+                continue
+            return real_parent.lower() == want.lower()
+        return False
+    lib = os.path.join(home, "Library")
+    rel = os.path.relpath(p, lib)
+    if rel.startswith("..") or rel.count(os.sep) < 1 or p.endswith(".app"):
+        return False
+    return real_parent.lower() == os.path.join(os.path.realpath(lib), os.path.dirname(rel)).lower()
+
+
+def real_case(path):
+    """The spelling a path has on disk (APFS ignores case, lsof and the session list do not)."""
+    parts = os.path.normpath(path).split(os.sep)
+    out = os.sep if path.startswith(os.sep) else ""
+    for i, part in enumerate(p for p in parts if p):
+        try:
+            names = os.listdir(out or ".")
+        except OSError:
+            return os.path.join(out, *[p for p in parts if p][i:])
+        match = part if part in names else next((n for n in names if n.lower() == part.lower()), part)
+        out = os.path.join(out, match)
+    return out
 
 
 def resolve(doc, picks):
-    """Every pick as exact paths: [{path, via, role, pick, protected?}] plus unknown pick ids."""
+    """Every pick as exact paths, spelled as on disk: [{path, via, role, pick, protected?}] plus unknown pick ids."""
     apps = {a["id"]: a for a in doc["apps"]}
     folders = {f["id"]: f for f in doc["folders"]}
+    bids = [a["bundleId"] for a in doc["apps"] if a.get("bundleId") and not is_shim(a["bundleId"])]
     home = doc["home"]
     targets, unknown = [], []
     for pid, p in picks.items():
@@ -699,29 +866,33 @@ def resolve(doc, picks):
             continue
         if pid in apps:
             a = apps[pid]
-            targets.append({"path": a["path"], "via": a["name"], "role": "bundle", "pick": pid,
-                            "protected": a.get("protected")})
+            prot = a.get("protected")      # a protected app takes nothing of its own with it
+            targets.append({"path": a["path"], "via": a["name"], "role": "bundle", "pick": pid, "protected": prot})
             for fid in a.get("folders") or []:
                 f = folders.get(fid)
                 if f:
                     targets.append({"path": f["path"], "via": a["name"], "role": "folder", "pick": pid,
-                                    "protected": f.get("protected")})
-            for c in own_companions(home, a, doc["folders"]):
-                targets.append({"path": c, "via": a["name"], "role": "companion", "pick": pid})
+                                    "protected": f.get("protected") or prot})
+            for c in own_companions(home, a, doc["folders"], bids):
+                targets.append({"path": c, "via": a["name"], "role": "companion", "pick": pid, "protected": prot})
         elif pid in folders:
             f = folders[pid]
             targets.append({"path": f["path"], "via": f["rel"], "role": "folder", "pick": pid,
                             "protected": f.get("protected")})
         else:
             unknown.append(pid)
+    for t in targets:
+        t["path"] = real_case(t["path"])
     keep = dedupe_paths([t["path"] for t in targets])
     first = {}
     for t in targets:
         k = os.path.normpath(t["path"]).lower()
-        first.setdefault(k, t)
+        if k not in first or (t.get("protected") and not first[k].get("protected")):
+            first[k] = t
     out = [dict(first[os.path.normpath(p).lower()], path=p) for p in keep]
-    # a protected folder inside a picked app's companions (Docker's container) stays protected
+    # a protected folder inside a picked path (Docker's container) keeps the whole path
     prot = [os.path.normpath(f["path"]).lower() for f in doc["folders"] if f.get("protected")]
+    prot += [os.path.normpath(t["path"]).lower() for t in targets if t.get("protected")]
     for t in out:
         k = os.path.normpath(t["path"]).lower()
         if not t.get("protected") and any(k == q or q.startswith(k + "/") for q in prot):
@@ -729,12 +900,28 @@ def resolve(doc, picks):
     return out, unknown
 
 
+def held_back(plan, staying):
+    """Move every other target of a pick whose app stays installed from remove to held."""
+    if not staying:
+        return
+    rest = []
+    for it in plan["remove"]:
+        if it["role"] != "bundle" and it["pick"] in staying:
+            plan["held"].append(dict(it, because=f"goes with {it['via']}, which stays installed ("
+                                     f"{staying[it['pick']]['because']}); remove the app first, then run again"))
+        else:
+            rest.append(it)
+    plan["remove"] = rest
+    paths = {i["path"] for i in rest}
+    plan["userData"] = [u for u in plan["userData"] if any(under(u["path"], p) for p in paths)]
+
+
 def cmd_remove(args):
     doc = json.load(open(args.apps))
     picks = json.load(open(args.picks))
     picks = picks.get("picks", picks)
     home, app_dirs = doc["home"], doc.get("appDirs") or [os.path.expanduser(d) for d in APP_DIRS]
-    live = read_live(args.live_paths)
+    live = [real_case(l) for l in read_live(args.live_paths)]    # spelled as on disk, like the targets
     targets, unknown = resolve(doc, picks)
     if not targets:
         print("mac_apps: nothing is picked for removal." +
@@ -754,7 +941,7 @@ def cmd_remove(args):
             continue
         if not os.path.lexists(p):
             why = "already gone"
-        elif not allowed(p, home, app_dirs):
+        elif not allowed(p, home, app_dirs, t["role"]):
             why = "outside the app folders and ~/Library; refusing"
         elif t["role"] == "bundle" and owner_uid(p) == 0:
             plan["owner"].append(dict(t, bytesNow=du_bytes(p), because="system-owned: drag it to the Trash in "
@@ -768,12 +955,29 @@ def cmd_remove(args):
             plan["held"].append(dict(t, because=why))
             continue
         item = dict(t, bytesNow=du_bytes(p))
-        if t["role"] != "bundle" and os.path.isdir(p):
+        if t["role"] != "bundle" and os.path.isdir(p) and not os.path.islink(p):
             found = user_data_in(p)
             if found:
                 item["userData"] = [{"path": u, "bytes": du_bytes(u)} for u in found]
                 plan["userData"] += item["userData"]
         plan["remove"].append(item)
+
+    # An app whose bundle stays (running, system-owned, held, refused) keeps its data too: removing a running app's
+    # settings under it, or a kept app's data, is never what the owner picked.
+    staying = {t["pick"]: t for t in plan["held"] + plan["owner"] + plan["refused"]
+               if t["role"] == "bundle" and t.get("because") != "already gone"}
+    held_back(plan, staying)
+
+    # The user-data answer covers the list the owner was shown: a dry run must have named every folder found now.
+    shown_path = os.path.splitext(args.picks)[0] + "-result.json"
+    if args.execute and args.remove_user_data and plan["userData"]:
+        try:
+            shown = {u["path"].lower() for u in json.load(open(shown_path)).get("userData", [])}
+        except (OSError, ValueError):
+            shown = set()
+        unseen = [u["path"] for u in plan["userData"] if u["path"].lower() not in shown]
+    else:
+        unseen = []
 
     refuse = []
     if args.execute and plan["remove"]:
@@ -783,14 +987,23 @@ def cmd_remove(args):
         if plan["userData"] and not (args.keep_user_data or args.remove_user_data):
             refuse.append("user-created data is inside the picks: ask the owner, then pass --keep-user-data (keep only "
                           "those folders) or --remove-user-data")
+        if unseen:
+            refuse.append("user-created data the owner was not shown (run the dry run again and ask about it): "
+                          + ", ".join(unseen[:5]))
 
     def gb(b):
         return f"{b / GB:6.2f} GB"
     freed = moved = 0
     failed = []
     if args.execute and plan["remove"] and not refuse:
-        for it in plan["remove"]:
+        order = sorted(plan["remove"], key=lambda i: i["role"] != "bundle")
+        stopped = {}
+        for it in order:
             p = it["path"]
+            if it["pick"] in stopped:
+                it["result"] = f"not removed: {stopped[it['pick']]} stays installed"
+                failed.append(it)
+                continue
             kept = [u["path"] for u in it.get("userData", [])] if args.keep_user_data else []
             if kept:
                 errors, where = remove_except(p, kept, home, args.trash)
@@ -804,9 +1017,13 @@ def cmd_remove(args):
             if args.trash:
                 it["movedToTrash"] = gone
                 moved += gone
+            elif error:
+                it["freed"] = 0         # what failed may sit in the Trash: not freed until it is emptied
             else:
                 it["freed"] = gone
                 freed += gone
+            if error and it["role"] == "bundle" and os.path.lexists(p):
+                stopped[it["pick"]] = it["via"]
             it["result"] = f"failed: {error}" if error else ("kept the user data, removed the rest" if kept else
                                                              "moved to the Trash" if args.trash else "deleted")
             if error:
