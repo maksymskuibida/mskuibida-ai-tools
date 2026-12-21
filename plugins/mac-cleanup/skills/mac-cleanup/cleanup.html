@@ -1366,6 +1366,10 @@ function aRebuild() {
   A.folderById = Object.fromEntries(A.folders.map((f) => [f.id, f]));
 }
 function openAppScan(id) {
+  if (A.id && Object.keys(A.pending).length) {   /* picks ticked just before switching scans still go to theirs */
+    clearTimeout(aSaveTimer);
+    state.db.doc("appscans/" + A.id).update({ picks: A.pending }).catch(() => {});
+  }
   if (A.unsubScan) A.unsubScan();
   if (A.unsubRows) A.unsubRows();
   Object.assign(A, { id, scan: null, rowDocs: {}, apps: [], folders: [], appById: {}, folderById: {}, picks: {}, pending: {}, inflight: {}, openAreas: null });
