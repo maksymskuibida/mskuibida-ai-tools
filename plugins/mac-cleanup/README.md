@@ -26,6 +26,30 @@ Every size comes from `du`. A size the walk contradicts (a mounted image's conte
 size) is left out rather than shown; what the walk could not read is reported as a number (the Data volume's
 consumed bytes minus what was measured), with the folders behind it.
 
+## Apps and Library
+
+"What apps don't I use?" (or the whole-disk run, alongside the walk) reviews installed apps and `~/Library`
+together, on the **Apps and Library** tab of the same page (`scripts/mac_apps.py`):
+
+1. **Every app** in `/Applications`, `/Applications/Utilities` and `~/Applications`: bundle size, bundle id,
+   version, App Store receipt, whether it is system-owned (only Finder can remove it) and whether it runs now.
+2. **Last active from the app's own files**: the newest change to its preferences, container, caches, Application
+   Support, saved state, HTTP storage, WebKit and group containers, or "now" when it runs. Spotlight's
+   `kMDItemLastUsedDate` counts only when it is not a re-index stamp: after a re-index most apps carry the same
+   minute, whatever their real use. Apps with no use in three months are flagged.
+3. **The Library mapped to its apps**: every folder of 50 MB or more in the areas apps write to, with its owner (by
+   bundle id, the most specific installed one winning, or app name), its kind (cache, data, tool, system) and its
+   last change; an app's footprint is its bundle plus its data. A vendor folder several apps write to (`Google`,
+   `JetBrains`) is shared and never goes with one app. A folder named for a bundle id Spotlight finds nowhere is
+   **left behind**.
+4. **Remove-only picking**: one checkbox per row. An app takes its Library folders with it; a left-behind card takes
+   all of its folders. The Android SDK and NDK, Docker's data, simulators and macOS's own folders have no checkbox.
+5. **Removal** (`mac_apps.py remove`) resolves each pick to exact paths (bundle, small companions, the folders shown
+   with it), counts a folder spelled two ways once (APFS is case-insensitive), re-checks each one, lists user-created
+   data inside the picks (worlds, mods, screenshots, projects) and will not start until the owner has said whether
+   to keep that data and whether to use the Trash or delete permanently. What goes to the Trash is reported as
+   moved, not freed. An app whose bundle stays (running, system-owned) keeps all of its data.
+
 ## Worktrees
 
 Agent-driven development leaves worktrees everywhere, each carrying its own
@@ -87,7 +111,15 @@ Both are Python 3 stdlib only, no dependencies.
 
 ```bash
 bash tests/regression.sh
+python3 -m unittest discover -s plugins/mac-cleanup/skills/mac-cleanup/tests -p 'test_*.py'
 ```
+
+The unit tests cover `mac_scan.py` (the page's numbers add up, contradicted sizes stay out, removal re-checks) and
+`mac_apps.py` (a Spotlight re-index stamp is ignored for last active, a burst across a window boundary is one burst,
+a busy day of real use is not a stamp, `Minecraft` and `minecraft` are one folder, data of a removed app is left
+behind while its installed namesake's is not, a browser web app named like a real app takes nothing of it, protected
+folders are refused even when picked, system-owned and running apps are held, and removal waits for the Trash or
+delete answer and the user-data answer).
 
 126 assertions over a throwaway two-repo fixture covering every risk class:
 classification, ignored data held back while build output is not, the refusal to act

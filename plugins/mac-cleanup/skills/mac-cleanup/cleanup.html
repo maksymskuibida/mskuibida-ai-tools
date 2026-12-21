@@ -27,8 +27,26 @@
     scans/<id>.picks[<item id>] = {pick: "remove"|"keep"|"", note?, at}   "" clears a pick
     scans/<id>.doneAt = ISO                                                the owner pressed "Done picking"
 
+  Apps and Library mode (scripts/mac_apps.py build writes these; a review of apps and ~/Library, run with the
+  whole-disk scan or on its own):
+
+    appscans/<id>                {id, kind: "apps", title, host, createdAt, today, idleDays, stampDays: [YYYY-MM-DD],
+                                  totals: {apps, appsBytes, libraryBytes, idleApps, idleBytes, leftBytes, running},
+                                  areas: [{key, path, bytes, rest}], leftBehind: [{key (bundle id), name, bytes,
+                                  modified, folders: [folder id]}], worth: {left: [key], idle: [app id]}, denied, summary}
+      id: apps-<host>-<YYYYMMDDTHHMM>
+    appscans/<id>/rows/apps[-pN]     {key: "apps", order, part, parts, items: [app]}
+      app: {id, name, path, bundleId?, version?, appStore?, systemOwned?, running?, bytes, dataBytes, companionBytes?,
+            lastActive? (YYYY-MM-DD), lastSource?, idle?, folders?: [folder id], protected?, why?}
+    appscans/<id>/rows/folders[-pN]  {key: "folders", order, part, parts, items: [folder]}
+      folder: {id, path, rel, area, bytes, modified?, owner?, ownerApp?, ownerKind: "app"|"shared"|"gone"|"dev"|"macos"|
+               "android"|"unknown", kind: "cache"|"data"|"tool"|"system", bundleId?, note?, protected?, why?}
+
+  What the page writes there: appscans/<id>.picks[<app or folder id>] = {pick: "remove"|"", at}, and doneAt.
+  Remove only, no Keep: an app's pick takes the folders listed with it; a protected row has no checkbox.
+
   Removal never happens here: the agent re-checks every picked item against the disk at the moment it removes it.
-  Link to a scan: <artifact url>#<id>. No hash: the newest scan.
+  Link to a scan: <artifact url>#<id>; #apps is the newest apps review. No hash: the newest disk scan.
 -->
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&family=IBM+Plex+Mono:wght@400;500&display=swap">
@@ -243,10 +261,66 @@ details[open] > summary > .caret { transform: rotate(90deg); }
   .fgroup > * { flex: none; }
   .flabel { width: 64px; }
 }
+
+/* ---- the mode switch: the whole disk, or the apps and the Library they fill ---- */
+.modes { display: inline-flex; align-self: flex-start; gap: 3px; padding: 3px; border-radius: 10px; background: var(--line-soft); border: 1px solid var(--line); max-width: 100%; overflow-x: auto; }
+.modes button { border: 0; min-height: 34px; padding: 0 16px; border-radius: 7px; background: transparent; color: var(--muted); font-weight: 600; white-space: nowrap; }
+.modes button:hover { color: var(--fg); }
+.modes button[aria-selected="true"] { background: var(--surface); color: var(--fg); box-shadow: 0 1px 2px rgba(23, 26, 33, .12); }
+.mode { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.mode > * { min-width: 0; }
+
+/* ---- Apps & Library: cards worth a look, the app list, the Library by area. Remove-only checkboxes. ---- */
+.worth { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 250px), 1fr)); gap: 12px; }
+.wcard { display: flex; flex-direction: column; gap: 6px; padding: 14px 16px 10px; border-radius: 10px; background: var(--raised); border: 1px solid var(--line); min-width: 0; }
+.wcard.on { border-color: var(--remove); background: color-mix(in srgb, var(--remove-bg) 55%, var(--raised)); }
+.wcard h3 { margin: 0; font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+.wcard .wsize { font: 600 24px/1.15 var(--body); font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+.wcard p { margin: 0; font-size: 13px; color: var(--fg-2); }
+.wcard .tick { margin-top: auto; }
+.tick { display: inline-flex; align-items: center; gap: 8px; font-weight: 500; font-size: 13px; cursor: pointer; min-height: 36px; }
+.tick input, .ck input { width: 18px; height: 18px; margin: 0; accent-color: var(--remove); cursor: pointer; }
+.tick input:disabled, .ck input:disabled { cursor: default; }
+.ck { display: flex; align-items: center; justify-content: center; width: 36px; min-height: 36px; cursor: pointer; }
+.ck.lock { cursor: help; color: var(--muted); font-size: 13px; }
+.alist { display: grid; }
+.arow { display: grid; grid-template-columns: 36px minmax(0, 1.15fr) minmax(0, 1.5fr) 128px; gap: 4px 14px; align-items: center; padding: 9px 6px 9px 0; border-top: 1px solid var(--line-soft); }
+.alist > .arow:first-child { border-top: 0; }
+.arow.on { background: linear-gradient(90deg, var(--remove-bg) 0 3px, transparent 3px); }
+.aname { font-weight: 500; overflow-wrap: anywhere; }
+.ameta { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; margin-top: 3px; font-size: 12px; color: var(--muted); }
+.anote { font-size: 12.5px; color: var(--fg-2); margin-top: 3px; }
+.abar { display: flex; gap: 1px; height: 10px; border-radius: 3px; background: var(--line-soft); overflow: hidden; }
+.abar i { display: block; height: 100%; min-width: 1px; }
+.b-app { background: var(--s1); } .b-data { background: color-mix(in srgb, var(--s1) 42%, var(--surface)); }
+.b-cache { background: var(--s3); } .b-tool { background: var(--s4); } .b-system { background: var(--sys); }
+.b-gone { background: var(--remove); } .b-rest { background: var(--hatch); }
+.asz { margin-top: 4px; font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
+.asz b { font: 600 13px var(--mono); color: var(--fg); font-variant-numeric: tabular-nums; }
+.awhen { text-align: right; font-size: 13px; font-variant-numeric: tabular-nums; }
+.awhen small { display: block; color: var(--muted); font-size: 12px; }
+.arow.idle .awhen { color: var(--crit-fg); font-weight: 600; }
+.arow.idle .awhen small { font-weight: 400; }
+.arow.rest .aname { color: var(--muted); font-weight: 400; }
+.asort { font: inherit; font-size: 13px; color: var(--fg); background: var(--surface); border: 1px solid var(--control); border-radius: 6px; height: 30px; padding: 0 8px; }
+.alegend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; padding: 0; list-style: none; font-size: 12.5px; color: var(--fg-2); }
+.alegend li { display: inline-flex; align-items: center; gap: 6px; }
+.alegend .sw { width: 10px; height: 10px; border-radius: 2px; }
+@media (max-width: 760px) {
+  .arow { grid-template-columns: 36px minmax(0, 1fr) auto; }
+  .arow > .acell-bar { grid-column: 2 / -1; grid-row: 2; }
+  .modes { align-self: stretch; }
+  .modes button { flex: 1 1 0; }
+}
+#libgroups { display: grid; gap: 14px; }
+#agbar input[type="search"] { flex: 1 1 180px; }
+#afoot { margin: 0; padding: 0 4px; color: var(--muted); font-size: 13px; max-width: 90ch; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
 
 <div class="wrap" id="app">
+  <nav class="modes" id="modes" role="tablist" hidden></nav>
+  <div class="mode" id="disk">
   <section class="card0 head" aria-labelledby="h1">
     <div class="crumbs"><span id="host"></span><span id="when"></span><select id="scanpick" aria-label="Scan" hidden></select>
       <span class="status" id="status"><i></i><span id="statustext"></span></span></div>
@@ -297,6 +371,57 @@ details[open] > summary > .caret { transform: rotate(90deg); }
   </details>
 
   <section class="card0 empty" id="empty" hidden><h2 id="emptyh"></h2><p id="emptyp"></p></section>
+  </div>
+  <div class="mode" id="appsmode" hidden>
+    <section class="card0 head" id="ahead" aria-labelledby="ah1" hidden>
+      <div class="crumbs"><span id="ahost"></span><span id="awhen"></span><select id="ascanpick" aria-label="Scan" hidden></select>
+        <span class="status" id="astatus"><i></i><span id="astatustext"></span></span></div>
+      <div><h1 id="ah1"></h1></div>
+      <div class="md lede" id="asummary"></div>
+      <div class="facts" id="afacts"></div>
+      <div class="cap" id="acap" hidden>
+        <h2 id="acaph"></h2>
+        <div class="capbar" id="acapbar" role="img"></div>
+        <ul class="legend" id="alegend"></ul>
+      </div>
+    </section>
+
+    <section class="card0 panel" id="worthbox" aria-labelledby="worthh" hidden>
+      <h2 id="worthh"></h2>
+      <p class="hint" id="worthhint"></p>
+      <div class="worth" id="worth"></div>
+    </section>
+
+    <div class="gbar" id="agbar" hidden>
+      <div class="barrow">
+        <div class="filters"><div class="fgroup" role="group" id="afilters"></div></div>
+        <input type="search" id="aq" autocomplete="off">
+        <select class="asort" id="asort"></select>
+        <div class="tally">
+          <span class="sel" id="asel"></span>
+          <span class="savestat" id="asave"><i></i><span id="asavetext"></span></span>
+          <button class="primary" id="adone" type="button"></button>
+        </div>
+      </div>
+    </div>
+
+    <section class="card0 panel" id="appsbox" aria-labelledby="appsh" hidden>
+      <h2 id="appsh"></h2>
+      <p class="hint" id="appshint"></p>
+      <ul class="alegend" id="appslegend"></ul>
+      <div class="alist" id="applist"></div>
+    </section>
+
+    <section class="card0 panel" id="libbox" aria-labelledby="libh" hidden>
+      <h2 id="libh"></h2>
+      <p class="hint" id="libhint"></p>
+    </section>
+    <div id="libgroups"></div>
+    <p class="card0 nomatch" id="anomatch" hidden></p>
+    <p class="hint" id="afoot"></p>
+
+    <section class="card0 empty" id="aempty" hidden><h2 id="aemptyh"></h2><p id="aemptyp"></p></section>
+  </div>
 </div>
 <div id="tip" hidden></div>
 <div id="toast" hidden></div>
@@ -357,6 +482,54 @@ const STRINGS = {
   emptyBody: "Ask Claude to clean up your Mac. It walks the whole disk, has each area looked into, and fills this page with what you can remove.",
   noDb: "This page needs you to be signed in to claude.ai to show scans and save picks.",
   loadFail: "This scan could not be loaded. Reload the page, or ask Claude to scan again.",
+  /* the mode switch */
+  modeDisk: "Whole disk", modeApps: "Apps and Library",
+  /* Apps and Library mode */
+  aTitle: "Your apps and the Library they fill",
+  aFactApps: "Apps", aFactAppsSub: "in {n} apps",
+  aFactLib: "Library", aFactLibSub: "apps' data and caches",
+  aFactIdle: "Idle 3+ months", aFactIdleSub: "{n} apps with their data",
+  aFactLeft: "Left behind", aFactLeftSub: "by apps that are gone",
+  aCapHead: "Apps next to the Library they fill",
+  aCapApps: "Apps", aCapRest: "Rest of the Library",
+  worthHead: "Worth a look",
+  worthHint: "The biggest things that look unused: data whose app is gone, and apps idle for three months.",
+  cardGone: "App gone", cardGoneText: "No installed app has the id {bid}. Its data last changed {when}.",
+  cardIdle: "Idle", cardIdleText: "{sizes}. Last active {when}.",
+  cardIdleNever: "{sizes}. Nothing records it being used.",
+  cardSizesData: "App {app}, data {data}", cardSizesApp: "App {app}, nothing in your Library",
+  removeIt: "Remove",
+  appsHead: "Every app, with the data it keeps",
+  appsHint: "Last active comes from the app's own settings and data files, and from whether it runs now; Spotlight's date only when it is not a re-index stamp.",
+  legApp: "The app", legData: "Its data in your Library",
+  libHead: "Inside your Library",
+  libHint: "Every folder of 50 MB or more, by where it sits, with the app it belongs to. A cache comes back on its own; data is what the app keeps for you.",
+  fAll: "All", fIdle: "Not used in 3 months", fRunning: "Running now",
+  sortSize: "Biggest first", sortLast: "Least recently used", sortName: "Name", sortLabel: "Sort apps",
+  aSearch: "Search apps and folders",
+  running: "Running", tipRunning: "Open right now. Removal waits until you quit it.",
+  appStore: "App Store", tipAppStore: "From the App Store: you can install it again from there.",
+  sysOwned: "You remove it", tipSysOwned: "Installed for all users, so Claude can't remove it: drag it to the Trash in Finder, which asks for your password.",
+  version: "Version {v}",
+  kept: "Kept",
+  lastNow: "Now", lastRunning: "running", lastNone: "No record", lastNoneSub: "no settings or data files",
+  agoToday: "today", agoDays: "{n} days ago", agoMonths: "{n} months ago", agoYears: "{n} years ago",
+  appSizes: "app {app}, data {data}",
+  withApp: "with the app", tipWithApp: "Picked with its app: it goes when the app goes.",
+  kindCache: "Cache", kindData: "Data", kindTool: "Tool", kindSystem: "macOS", kindGone: "App gone",
+  tipCache: "Comes back on its own when the app needs it.",
+  tipData: "What the app keeps for you: settings, libraries, saves, media.",
+  tipTool: "A developer tool's own files.", tipSystem: "macOS keeps it.",
+  tipGone: "No installed app owns this any more.",
+  sharedNote: "Several apps from this maker write here, so it never goes with one of them.",
+  ownerUnknown: "Owner not known",
+  lastChanged: "last changed",
+  restRow: "Everything else here", restSub: "folders under 50 MB each",
+  aSelNone: "Nothing picked yet", aSelSome: "{n} picked · {size} to free",
+  aEmptyHead: "No apps review yet",
+  aEmptyBody: "Ask Claude which apps you don't use. It measures every app and your Library, and fills this page.",
+  aFootStamp: "Spotlight's own “last opened” date was stamped on many apps at once on {days} when it re-indexed the disk, so that date is ignored here.",
+  aFootDenied: "{n} Library folders could not be read without Full Disk Access; their sizes are missing.",
 };
 function t(key, vars) {
   let s = STRINGS[key] || "";
@@ -828,10 +1001,458 @@ function renderScanPicker() {
   for (const s of state.scans) sel.append(h("option", { value: s.id, text: (s.host || "") + " · " + when(s.createdAt), selected: s.id === state.scanId }));
 }
 $("scanpick").addEventListener("change", (e) => { location.hash = e.target.value; });
-window.addEventListener("hashchange", () => {
-  const id = decodeURIComponent(location.hash.slice(1));
-  if (id && id !== state.scanId && state.db) { state.scan = null; openScan(id); renderScanPicker(); }
+
+/* ================================================================ Apps and Library mode
+   appscans/<id> holds the head (totals, areas, what is left behind); its rows hold the apps and the Library folders.
+   Picking is Remove-only: one checkbox per row. Ticking an app takes the Library folders shown with it; a card for
+   data left behind ticks all of its folders. Picks merge into appscans/<id>.picks the way the disk scan's do. */
+const A = {
+  id: "", scan: null, list: [], rowDocs: {}, apps: [], folders: [], appById: {}, folderById: {},
+  picks: {}, pending: {}, inflight: {}, saving: false, saveFailed: false,
+  filter: "all", sort: "size", query: "", unsubScan: null, unsubRows: null, openAreas: null,
+};
+const AFILTERS = [["all", "fAll"], ["idle", "fIdle"], ["running", "fRunning"]];
+const ASORTS = [["size", "sortSize"], ["last", "sortLast"], ["name", "sortName"]];
+try {
+  const saved = JSON.parse(localStorage.getItem("mac-cleanup:apps") || "{}");
+  if (AFILTERS.some(([k]) => k === saved.filter)) A.filter = saved.filter;
+  if (ASORTS.some(([k]) => k === saved.sort)) A.sort = saved.sort;
+} catch (e) { /* storage blocked or unreadable */ }
+function aRemember() {
+  try { localStorage.setItem("mac-cleanup:apps", JSON.stringify({ filter: A.filter, sort: A.sort })); } catch (e) { /* blocked */ }
+}
+
+function aPicked(id) { const p = A.pending[id] || A.inflight[id] || A.picks[id]; return !!(p && p.pick === "remove"); }
+function aViaApp(f) { return !!(f.ownerApp && A.appById[f.ownerApp] && aPicked(f.ownerApp)); }
+function aFolderOn(f) { return aPicked(f.id) || aViaApp(f); }
+function aTotal(a) { return (a.bytes || 0) + (a.dataBytes || 0); }
+function aDay(iso) {
+  if (!iso) return "";
+  const d = new Date(iso + "T00:00");
+  return isNaN(d) ? iso : d.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+}
+function aAgo(iso) {
+  if (!iso || !A.scan) return "";
+  const n = Math.round((new Date(A.scan.today + "T00:00") - new Date(iso + "T00:00")) / 864e5);
+  if (n < 1) return t("agoToday");
+  if (n < 45) return t("agoDays", { n });
+  if (n < 550) return t("agoMonths", { n: Math.round(n / 30.4) });
+  return t("agoYears", { n: (n / 365).toFixed(1).replace(/\.0$/, "") });
+}
+function aMatches(text) {
+  const q = A.query.trim().toLowerCase();
+  return !q || text.some((s) => String(s || "").toLowerCase().includes(q));
+}
+
+/* ---- head ---- */
+function aRenderHead() {
+  const s = A.scan, tot = s.totals || {};
+  say($("ah1"), t("aTitle"));
+  say($("ahost"), s.host || "");
+  say($("awhen"), t("scanned", { when: when(s.createdAt) }));
+  const done = !!s.doneAt;
+  $("astatus").classList.toggle("done", done);
+  say($("astatustext"), done ? t("statusDone", { when: when(s.doneAt) }) : t("statusOpen"));
+  const sum = $("asummary");
+  if (s.summary && window.marked && window.DOMPurify) { sum.innerHTML = DOMPurify.sanitize(marked.parse(s.summary)); sum.hidden = false; }
+  else say(sum, s.summary || "");
+
+  const facts = $("afacts");
+  facts.replaceChildren();
+  const fact = (cls, label, value, sub) => {
+    if (!label) return;
+    facts.append(h("div", { class: "fact " + cls }, h("span", { text: label }), h("b", { text: value }), sub ? h("small", { text: sub }) : null));
+  };
+  fact("", t("aFactApps"), size(tot.appsBytes), t("aFactAppsSub", { n: tot.apps || 0 }));
+  fact("", t("aFactLib"), size(tot.libraryBytes), t("aFactLibSub"));
+  fact(tot.idleBytes ? "warn" : "", t("aFactIdle"), size(tot.idleBytes), t("aFactIdleSub", { n: tot.idleApps || 0 }));
+  fact(tot.leftBytes ? "warn" : "", t("aFactLeft"), size(tot.leftBytes), t("aFactLeftSub"));
+
+  /* one bar: the apps, then each Library area of 2 GB or more, then the rest of the Library */
+  const areas = (s.areas || []).slice().sort((a, b) => b.bytes - a.bytes);
+  const big = areas.filter((a) => a.bytes >= 2e9).slice(0, 5);
+  const restBytes = Math.max(0, (tot.libraryBytes || 0) - big.reduce((n, a) => n + a.bytes, 0));
+  const parts = [{ label: t("aCapApps"), bytes: tot.appsBytes || 0, tone: "c1" },
+    ...big.map((a, i) => ({ label: a.key, bytes: a.bytes, tone: ["c2", "c3", "c4", "c5", "c6"][i] })),
+    { label: t("aCapRest"), bytes: restBytes, tone: "sys" }].filter((p) => p.bytes > 0);
+  $("acap").hidden = !parts.length;
+  say($("acaph"), t("aCapHead"));
+  const bar = $("acapbar"), legend = $("alegend");
+  bar.replaceChildren(); legend.replaceChildren();
+  const total = parts.reduce((n, p) => n + p.bytes, 0) || 1;
+  bar.setAttribute("aria-label", parts.map((p) => p.label + " " + size(p.bytes)).join(", "));
+  for (const p of parts) {
+    const pct = (100 * p.bytes) / total;
+    const label = p.label + ": " + size(p.bytes) + " (" + pct.toFixed(pct < 1 ? 1 : 0) + "%)";
+    bar.append(h("span", { class: "t-" + p.tone, style: "flex: " + Math.max(pct, 0.25) + " 0 0", "data-tip": label }));
+    legend.append(h("li", { "data-tip": label }, h("span", { class: "sw t-" + p.tone }), h("span", { class: "lab", text: p.label }),
+      h("span", { class: "val", text: size(p.bytes) })));
+  }
+  const foot = [];
+  if ((s.stampDays || []).length) foot.push(t("aFootStamp", { days: s.stampDays.map(aDay).join(", ") }));
+  if ((s.denied || []).length) foot.push(t("aFootDenied", { n: s.denied.length }));
+  say($("afoot"), foot.join(" "));
+}
+
+/* ---- a checkbox that picks one or more ids; `via` names the app that already took this row ---- */
+function aTick(ids, label, opts) {
+  opts = opts || {};
+  const input = h("input", { type: "checkbox", class: "apick", "data-ids": ids.join(" "), "aria-label": label });
+  if (opts.owner) input.dataset.owner = opts.owner;
+  return opts.text ? h("label", { class: "tick" }, input, opts.text) : h("label", { class: "ck", "data-tip": opts.tip || null }, input);
+}
+function aLock(why) {
+  const el = h("span", { class: "ck lock", "data-tip": why || "", role: "img", "aria-label": why || t("kept") || null });
+  el.innerHTML = '<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.5" fill="currentColor"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>';
+  return el;
+}
+
+/* ---- worth a look ---- */
+function aRenderWorth() {
+  const s = A.scan, box = $("worth");
+  box.replaceChildren();
+  const left = (s.leftBehind || []).filter((g) => (s.worth || {}).left ? s.worth.left.includes(g.key) : true).slice(0, 3);
+  const idle = ((s.worth || {}).idle || []).map((id) => A.appById[id]).filter(Boolean);
+  for (const g of left) {
+    box.append(h("div", { class: "wcard", "data-card": g.folders.join(" ") },
+      h("span", {}, h("span", { class: "pill crit", "data-tip": t("tipGone"), text: t("cardGone") })),
+      h("h3", { text: g.name }), h("div", { class: "wsize", text: size(g.bytes) }),
+      h("p", { text: t("cardGoneText", { bid: g.key, when: aDay(g.modified) || "—" }) }),
+      aTick(g.folders, t("removeIt") + " " + g.name, { text: t("removeIt") })));
+  }
+  for (const a of idle) {
+    const sizes = a.dataBytes ? t("cardSizesData", { app: size(a.bytes), data: size(a.dataBytes) }) : t("cardSizesApp", { app: size(a.bytes) });
+    const text = a.lastActive ? t("cardIdleText", { sizes, when: aDay(a.lastActive) + ", " + aAgo(a.lastActive) })
+      : t("cardIdleNever", { sizes });
+    box.append(h("div", { class: "wcard", "data-card": a.id },
+      h("span", {}, h("span", { class: "pill warn", text: t("cardIdle") })),
+      h("h3", { text: a.name }), h("div", { class: "wsize", text: size(aTotal(a)) }), h("p", { text }),
+      a.systemOwned ? h("p", {}, h("span", { class: "pill quiet", "data-tip": t("tipSysOwned"), text: t("sysOwned") })) : null,
+      aTick([a.id], t("removeIt") + " " + a.name, { text: t("removeIt") })));
+  }
+  $("worthbox").hidden = !box.childElementCount;
+  say($("worthh"), t("worthHead"));
+  say($("worthhint"), t("worthHint"));
+}
+
+/* ---- the app list ---- */
+function aSortApps(list) {
+  const by = {
+    size: (a, b) => aTotal(b) - aTotal(a),
+    name: (a, b) => a.name.localeCompare(b.name),
+    last: (a, b) => (a.running - b.running) || String(a.lastActive || "").localeCompare(String(b.lastActive || "")) || aTotal(b) - aTotal(a),
+  };
+  return list.slice().sort(by[A.sort] || by.size);
+}
+function aAppRow(a, max) {
+  const meta = h("div", { class: "ameta" },
+    a.version && t("version") ? h("span", { text: t("version", { v: a.version }) }) : null,
+    a.running && t("running") ? h("span", { class: "pill ok", "data-tip": t("tipRunning"), text: t("running") }) : null,
+    a.appStore && t("appStore") ? h("span", { class: "pill quiet", "data-tip": t("tipAppStore"), text: t("appStore") }) : null,
+    a.systemOwned && t("sysOwned") ? h("span", { class: "pill quiet", "data-tip": t("tipSysOwned"), text: t("sysOwned") }) : null,
+    a.protected ? h("span", { class: "pill accent quiet", "data-tip": a.why || "", text: t("kept") }) : null);
+  const barcell = h("div", { class: "acell-bar" },
+    h("div", { class: "abar", "aria-hidden": "true" },
+      h("i", { class: "b-app", style: "width:" + ((100 * (a.bytes || 0)) / max).toFixed(2) + "%" }),
+      a.dataBytes ? h("i", { class: "b-data", style: "width:" + ((100 * a.dataBytes) / max).toFixed(2) + "%" }) : null),
+    h("div", { class: "asz" }, h("b", { text: size(aTotal(a)) }),
+      a.dataBytes ? " · " + t("appSizes", { app: size(a.bytes), data: size(a.dataBytes) }) : ""));
+  const whenCell = h("div", { class: "awhen" },
+    a.running ? t("lastNow") : a.lastActive ? aDay(a.lastActive) : t("lastNone"),
+    h("small", { text: a.running ? t("lastRunning") : a.lastActive ? aAgo(a.lastActive) : t("lastNoneSub") }));
+  return h("div", { class: "arow" + (a.idle ? " idle" : ""), "data-row": a.id },
+    a.protected ? aLock(a.why) : aTick([a.id], t("removeIt") + " " + a.name),
+    h("div", {}, h("div", { class: "aname", text: a.name }), meta), barcell, whenCell);
+}
+function aRenderApps() {
+  say($("appsh"), t("appsHead"));
+  say($("appshint"), t("appsHint"));
+  const leg = $("appslegend");
+  leg.replaceChildren();
+  for (const [cls, key] of [["b-app", "legApp"], ["b-data", "legData"]]) if (t(key)) leg.append(h("li", {}, h("span", { class: "sw " + cls }), t(key)));
+  const list = aSortApps(A.apps.filter((a) => (A.filter === "all" || (A.filter === "idle" && a.idle) || (A.filter === "running" && a.running))
+    && aMatches([a.name, a.bundleId, a.path])));
+  const max = Math.max(1, ...A.apps.map(aTotal));
+  const box = $("applist");
+  box.replaceChildren(...list.map((a) => aAppRow(a, max)));
+  $("appsbox").hidden = !A.apps.length;
+  return list.length;
+}
+
+/* ---- the Library by area ---- */
+function aKindPill(f) {
+  const map = { cache: ["kindCache", "tipCache", "ok"], data: ["kindData", "tipData", "quiet"], tool: ["kindTool", "tipTool", "quiet"],
+    system: ["kindSystem", "tipSystem", "quiet"] };
+  const [label, tip, cls] = f.ownerKind === "gone" ? ["kindGone", "tipGone", "crit"] : map[f.kind] || map.data;
+  return t(label) ? h("span", { class: "pill " + cls, "data-tip": t(tip), text: t(label) }) : null;
+}
+function aFolderRow(f, max) {
+  const name = f.rel.split("/").slice(1).join("/") || f.rel;
+  const owner = f.owner || t("ownerUnknown");
+  const tone = f.ownerKind === "gone" ? "b-gone" : "b-" + ({ cache: "cache", tool: "tool", system: "system" }[f.kind] || "app");
+  return h("div", { class: "arow" + (f.ownerKind === "gone" ? " idle" : ""), "data-row": f.id },
+    f.protected ? aLock(f.why)
+      : aTick([f.id], t("removeIt") + " " + f.rel, { owner: A.appById[f.ownerApp] ? f.ownerApp : "" }),
+    h("div", {}, h("div", { class: "aname", text: name }),
+      h("div", { class: "ameta" }, aKindPill(f), owner ? h("span", { text: owner }) : null,
+        f.protected ? h("span", { class: "pill accent quiet", "data-tip": f.why || "", text: t("kept") }) : null,
+        t("withApp") ? h("span", { class: "pill crit with", "data-tip": t("tipWithApp"), text: t("withApp"), hidden: true }) : null),
+      (f.note || (f.ownerKind === "shared" && !f.protected && t("sharedNote"))) ? h("div", { class: "anote", text: f.note || t("sharedNote") }) : null),
+    h("div", { class: "acell-bar" },
+      h("div", { class: "abar", "aria-hidden": "true" }, h("i", { class: tone, style: "width:" + ((100 * f.bytes) / max).toFixed(2) + "%" })),
+      h("div", { class: "asz" }, h("b", { text: size(f.bytes) }))),
+    h("div", { class: "awhen" }, aDay(f.modified) || "—", h("small", { text: t("lastChanged") })));
+}
+function aRenderLibrary() {
+  say($("libh"), t("libHead"));
+  say($("libhint"), t("libHint"));
+  $("libbox").hidden = !A.folders.length;
+  const box = $("libgroups");
+  const first = !A.openAreas;
+  if (first) A.openAreas = new Set((A.scan.areas || []).slice(0, 3).map((a) => a.key));
+  const open = A.openAreas;
+  box.replaceChildren();
+  const max = Math.max(1, ...A.folders.map((f) => f.bytes));
+  let shown = 0;
+  for (const area of A.scan.areas || []) {
+    const rows = A.folders.filter((f) => f.area === area.key && aMatches([f.rel, f.owner, f.note, f.bundleId]))
+      .sort((a, b) => b.bytes - a.bytes);
+    if (!rows.length && A.query) continue;
+    shown += rows.length;
+    const det = h("details", { class: "group", "data-key": area.key });
+    det.open = !!A.query || open.has(area.key);
+    det.addEventListener("toggle", () => { if (det.open) open.add(area.key); else open.delete(area.key); });
+    const all = A.folders.filter((f) => f.area === area.key).length;
+    det.append(h("summary", {}, h("span", { class: "caret", "aria-hidden": "true", text: "›" }), h("h2", { text: area.key }),
+      h("span", { class: "end" }, h("span", { class: "pill quiet", text: t("items", { n: all }) }), h("span", { class: "gsize", text: size(area.bytes) }))));
+    const body = h("div", { class: "gbody" }, h("div", { class: "alist" }, ...rows.map((f) => aFolderRow(f, max)),
+      area.rest >= 5e7 && !A.query ? h("div", { class: "arow rest" }, h("span"),
+        h("div", {}, h("div", { class: "aname", text: t("restRow") }), h("div", { class: "ameta", text: t("restSub") })),
+        h("div", { class: "acell-bar" }, h("div", { class: "abar", "aria-hidden": "true" },
+          h("i", { class: "b-rest", style: "width:" + ((100 * area.rest) / max).toFixed(2) + "%" })),
+          h("div", { class: "asz" }, h("b", { text: size(area.rest) }))), h("span")) : null));
+    det.append(body);
+    box.append(det);
+  }
+  return shown;
+}
+
+/* ---- the sticky bar ---- */
+function aRenderBar() {
+  const box = $("afilters");
+  box.replaceChildren();
+  for (const [key, label] of AFILTERS) {
+    if (!t(label)) continue;
+    const n = key === "all" ? A.apps.length : A.apps.filter((a) => (key === "idle" ? a.idle : a.running)).length;
+    const b = h("button", { class: "fpill", type: "button", "aria-pressed": String(A.filter === key) }, t(label), h("span", { class: "n", text: String(n) }));
+    b.addEventListener("click", () => { A.filter = key; aRemember(); aRenderBar(); aRenderList(); });
+    box.append(b);
+  }
+  const sel = $("asort");
+  if (!sel.childElementCount) {
+    for (const [key, label] of ASORTS) sel.append(h("option", { value: key, text: t(label) }));
+    sel.setAttribute("aria-label", t("sortLabel"));
+  }
+  sel.value = A.sort;
+  aTally();
+}
+function aTally() {
+  let n = 0, bytes = 0;
+  for (const a of A.apps) if (aPicked(a.id)) { n++; bytes += aTotal(a); }
+  for (const f of A.folders) if (aPicked(f.id) && !aViaApp(f)) { n++; bytes += f.bytes; }
+  const sel = $("asel");
+  sel.replaceChildren();
+  if (!n) sel.append(t("aSelNone"));
+  else {
+    const [before, after] = t("aSelSome", { n, size: "\u0000" }).split("\u0000");
+    sel.append(before, h("b", { text: size(bytes) }), after || "");
+  }
+  const btn = $("adone");
+  btn.textContent = A.scan && A.scan.doneAt ? t("doneAgain") : t("done");
+  btn.disabled = !state.canWrite || !n;
+  const el = $("asave");
+  const busy = A.saving || Object.keys(A.pending).length > 0;
+  el.classList.toggle("busy", busy && !A.saveFailed);
+  el.classList.toggle("fail", A.saveFailed);
+  say($("asavetext"), !state.canWrite ? t("saveReadonly") : A.saveFailed ? t("saveFail") : busy ? t("saveBusy") : t("saveSaved"));
+}
+/* every checkbox and card shows what is picked, and a folder its app took shows "with the app" */
+function aSync() {
+  for (const input of document.querySelectorAll("#appsmode input.apick")) {
+    const ids = input.dataset.ids.split(" ");
+    const via = !!(input.dataset.owner && aPicked(input.dataset.owner));
+    input.checked = via || ids.every(aPicked);
+    input.disabled = !state.canWrite || via;
+    const row = input.closest(".arow, .wcard");
+    if (row) row.classList.toggle("on", input.checked);
+    const w = row && row.querySelector(".with");
+    if (w) w.hidden = !via;
+  }
+  aTally();
+}
+function aRenderList() {
+  const n = aRenderApps() + aRenderLibrary();
+  say($("anomatch"), A.query && !n ? t("nomatch") : "");
+  aSync();
+}
+function aRenderAll() {
+  aRenderHead(); aRenderWorth(); aRenderBar(); aRenderList();
+}
+
+/* ---- saving: one write at a time, coalesced, as the disk scan saves ---- */
+let aSaveTimer = 0;
+function aSet(ids, on) {
+  const at = new Date().toISOString();
+  for (const id of ids) A.pending[id] = { pick: on ? "remove" : "", at };
+  aSync();
+  clearTimeout(aSaveTimer);
+  aSaveTimer = setTimeout(aFlush, 700);
+}
+async function aFlush() {
+  if (A.saving || !state.db || !Object.keys(A.pending).length) return;
+  const batch = A.pending;
+  A.pending = {};
+  A.inflight = batch;   /* a snapshot that lands before the write echoes back must not undo these on screen */
+  A.saving = true; aTally();
+  try {
+    await state.db.doc("appscans/" + A.id).update({ picks: batch });
+    A.picks = Object.assign({}, A.picks, batch);   /* snapshot data is frozen: build a new object */
+    A.saveFailed = false;
+  } catch (e) {
+    A.pending = Object.assign(batch, A.pending);
+    A.saveFailed = true;
+    if (e && (e.code === "permission_denied" || e.code === "not_granted")) { state.canWrite = false; }
+  } finally {
+    A.inflight = {};
+    A.saving = false; aSync();
+    if (Object.keys(A.pending).length && !A.saveFailed) aSaveTimer = setTimeout(aFlush, 400);
+  }
+}
+$("appsmode").addEventListener("change", (e) => {
+  const input = e.target;
+  if (!input.classList || !input.classList.contains("apick")) return;
+  aSet(input.dataset.ids.split(" "), input.checked);
 });
+$("adone").addEventListener("click", async () => {
+  if (!state.db || !A.id) return;
+  clearTimeout(aSaveTimer);
+  await aFlush();
+  try {
+    const at = new Date().toISOString();
+    await state.db.doc("appscans/" + A.id).update({ doneAt: at });
+    A.scan = Object.assign({}, A.scan, { doneAt: at });
+    aRenderHead(); aTally();
+    toast(t("doneToast"));
+  } catch (e) { A.saveFailed = true; aTally(); }
+});
+$("aq").addEventListener("input", (e) => { A.query = e.target.value; aRenderList(); });
+$("aq").placeholder = t("aSearch");
+$("aq").setAttribute("aria-label", t("aSearch"));
+$("asort").addEventListener("change", (e) => { A.sort = e.target.value; aRemember(); aRenderList(); });
+$("ascanpick").addEventListener("change", (e) => { location.hash = e.target.value; });
+
+/* ---- loading ---- */
+function aEmpty(body) {
+  for (const id of ["ahead", "worthbox", "agbar", "appsbox", "libbox", "anomatch", "afoot"]) $(id).hidden = true;
+  $("libgroups").replaceChildren();
+  say($("aemptyh"), t("aEmptyHead")); say($("aemptyp"), body || t("aEmptyBody"));
+  $("aempty").hidden = false;
+}
+function aRebuild() {
+  const docs = Object.values(A.rowDocs).sort((a, b) => (a.order - b.order) || (a.part - b.part));
+  A.apps = docs.filter((d) => d.key === "apps").flatMap((d) => d.items || []);
+  A.folders = docs.filter((d) => d.key === "folders").flatMap((d) => d.items || []);
+  A.appById = Object.fromEntries(A.apps.map((a) => [a.id, a]));
+  A.folderById = Object.fromEntries(A.folders.map((f) => [f.id, f]));
+}
+function openAppScan(id) {
+  if (A.id && Object.keys(A.pending).length) {   /* picks ticked just before switching scans still go to theirs */
+    clearTimeout(aSaveTimer);
+    state.db.doc("appscans/" + A.id).update({ picks: A.pending }).catch(() => {});
+  }
+  if (A.unsubScan) A.unsubScan();
+  if (A.unsubRows) A.unsubRows();
+  Object.assign(A, { id, scan: null, rowDocs: {}, apps: [], folders: [], appById: {}, folderById: {}, picks: {}, pending: {}, inflight: {}, openAreas: null });
+  let gotRows = false;
+  A.unsubScan = state.db.doc("appscans/" + id).onSnapshot((snap) => {
+    if (!snap.exists) { aMissing(id); return; }
+    const first = !A.scan;
+    A.scan = snap.data();
+    A.picks = A.scan.picks || {};
+    $("aempty").hidden = true;
+    $("ahead").hidden = false;
+    $("agbar").hidden = false;
+    aRenderHead();
+    if (first && gotRows) aRenderAll(); else aSync();
+  }, () => aEmpty(t("loadFail")));
+  A.unsubRows = state.db.collection("appscans/" + id + "/rows").onSnapshot((qs) => {
+    for (const d of qs.docs) A.rowDocs[d.id] = d.data();
+    for (const ch of qs.docChanges()) if (ch.type === "removed") delete A.rowDocs[ch.doc.id];
+    aRebuild();
+    gotRows = true;
+    if (A.scan) aRenderAll();
+  }, () => aEmpty(t("loadFail")));
+}
+/* An id not seen at load that is not an apps scan may be a disk scan published since (a host named "apps-…"). */
+async function aMissing(id) {
+  try {
+    const snap = await state.db.doc("scans/" + id).get();
+    if (snap.exists && A.id === id) {
+      state.scans = [snap.data()].concat(state.scans.filter((s) => s.id !== id));
+      A.id = null;
+      route();
+      return;
+    }
+  } catch (e) { /* fall through to the empty state */ }
+  if (A.id === id) aEmpty(t("loadFail"));
+}
+function aRenderPicker() {
+  const sel = $("ascanpick");
+  sel.replaceChildren();
+  sel.hidden = A.list.length < 2;
+  for (const s of A.list) sel.append(h("option", { value: s.id, text: (s.host || "") + " · " + when(s.createdAt), selected: s.id === A.id }));
+}
+
+/* ---- the two modes: #<scan id> is the whole disk, #apps or #apps-<…> is Apps and Library ---- */
+function renderModes() {
+  const box = $("modes");
+  box.replaceChildren();
+  for (const [key, label] of [["disk", "modeDisk"], ["apps", "modeApps"]]) {
+    if (!t(label)) continue;
+    const b = h("button", { type: "button", role: "tab", "data-mode": key, text: t(label) });
+    b.addEventListener("click", () => {
+      location.hash = key === "apps" ? (A.id || "apps") : (state.scanId || "disk");
+    });
+    box.append(b);
+  }
+  box.hidden = false;
+}
+function showMode(mode) {
+  $("disk").hidden = mode !== "disk";
+  $("appsmode").hidden = mode !== "apps";
+  for (const b of $("modes").querySelectorAll("button")) b.setAttribute("aria-selected", String(b.dataset.mode === mode));
+}
+function route() {
+  if (!state.db) return;
+  const want = decodeURIComponent(location.hash.slice(1));
+  const knownDisk = state.scans.some((s) => s.id === want), knownApps = A.list.some((s) => s.id === want);
+  const apps = !knownDisk && (want === "apps" || knownApps || want.startsWith("apps-") ||
+    (!want && !state.scans.length && A.list.length > 0));
+  showMode(apps ? "apps" : "disk");
+  if (apps) {
+    const id = want === "apps" || !want ? (A.list[0] && A.list[0].id) || "" : want;
+    if (!id) { aEmpty(); return; }
+    if (id !== A.id) openAppScan(id);
+    aRenderPicker();
+    return;
+  }
+  const disk = want === "disk" ? "" : want;
+  const id = disk || (state.scans[0] && state.scans[0].id) || "";   // an id published after load opens too
+  if (!id) { showEmpty(t("emptyHead"), t("emptyBody")); return; }
+  if (id !== state.scanId) { state.scan = null; openScan(id); }
+  renderScanPicker();
+}
+window.addEventListener("hashchange", route);
 
 async function boot() {
   const db = await (window.claude && window.claude.use ? window.claude.use("db") : Promise.resolve(null));
@@ -841,17 +1462,15 @@ async function boot() {
     const user = await window.claude.use("user");
     if (user && user.can) { const ok = await user.can("data.write"); if (ok === false) state.canWrite = false; }
   } catch (e) { /* not told: keep the controls; a refused write decides */ }
-  let list = [];
-  try {
-    const qs = await db.collection("scans").orderBy("createdAt", "desc").limit(30).get();
-    list = qs.docs.map((d) => d.data());
-  } catch (e) { list = []; }
-  state.scans = list;
-  const want = decodeURIComponent(location.hash.slice(1));
-  const id = (want && list.some((s) => s.id === want)) ? want : (list[0] && list[0].id) || want;
-  if (!id) { showEmpty(t("emptyHead"), t("emptyBody")); return; }
-  openScan(id);
-  renderScanPicker();
+  const newest = async (name) => {
+    try {
+      const qs = await db.collection(name).orderBy("createdAt", "desc").limit(30).get();
+      return qs.docs.map((d) => d.data());
+    } catch (e) { return []; }
+  };
+  [state.scans, A.list] = await Promise.all([newest("scans"), newest("appscans")]);
+  renderModes();
+  route();
 }
 say($("h1"), t("title"));
 showEmpty(t("emptyHead"), t("emptyBody"));
