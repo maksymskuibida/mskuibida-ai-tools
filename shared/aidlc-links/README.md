@@ -12,6 +12,10 @@ publishes it**, at the moment it publishes, in a hook. It is never left to the a
 A board form with no questions file (the review-findings board) names no stage, so it is not registered
 (`findings-form` is in the schema for a writer that can tie one to a stage).
 
+Both read a Claude cloud session's `mcp__claude-artifacts__db_*` calls as ArtifactData ones, with `artifact_tools.py`
+(`shared/artifact-tools/`), which therefore sits beside every copy of `aidlc_links.py`. A cloud write is registered only
+once a result of that session has shown the page's web address.
+
 ## File
 
 `~/.claude/plugins/data/aidlc-artifacts/links/<checkout path, non-word characters as _>/<space>--<intent>.json`

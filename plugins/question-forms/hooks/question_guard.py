@@ -30,6 +30,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
 
 import aidlc_links  # noqa: E402  (the registry of the pages published for each stage: the project panel lists them)
+import artifact_tools  # noqa: E402  (a cloud session's artifact tools, read as the desktop ones)
 import preference as pf  # noqa: E402
 
 MAX_BLOCKS = 3
@@ -43,7 +44,7 @@ class Refusal(Exception):
 
 
 def say(event, text):
-    print(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": "question-forms: " + text}}))
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": artifact_tools.for_cloud("question-forms: " + text)}}))
 
 
 # ---------------------------------------------------------------- questions files
@@ -346,7 +347,8 @@ def stop(event, project):
         return
     state["stopBlocks"] = blocks + 1
     pf.save_session(sid, state)
-    print(json.dumps({"decision": "block", "reason": "question-forms: this turn cannot end yet: " + " ".join(reasons)}))
+    print(json.dumps({"decision": "block", "reason": artifact_tools.for_cloud(
+        "question-forms: this turn cannot end yet: " + " ".join(reasons))}))
 
 
 def prompt(event, project):
@@ -369,6 +371,7 @@ def main():
         return 0
     if not isinstance(event, dict):
         return 0
+    event = artifact_tools.desktop(event)
     name = event.get("hook_event_name")
     try:
         project = pf.project_dir(cwd=event.get("cwd"))
@@ -376,7 +379,7 @@ def main():
             return 0
         {"PreToolUse": pre, "PostToolUse": post, "Stop": stop, "UserPromptSubmit": prompt}.get(name, lambda *_: None)(event, project)
     except Refusal as why:
-        print(f"{why} {HINT}", file=sys.stderr)
+        print(artifact_tools.for_cloud(f"{why} {HINT}"), file=sys.stderr)
         return 2
     except Exception:  # never break the call
         return 0

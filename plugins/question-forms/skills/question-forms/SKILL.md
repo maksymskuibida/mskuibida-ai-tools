@@ -35,6 +35,26 @@ opened while its file still has empty `[Answer]:` tags; recording the preference
 hand. `/question-forms:release` clears the guard for the session. A turn the hook has held three times is let through
 with a note.
 
+## In a Claude cloud session
+
+A cloud session has no `Artifact` or `ArtifactData` tool. It has the tools of the `mcp__claude-artifacts__` server, and everything in
+this skill stays the same with these in their place:
+
+| Here it says | In a cloud session |
+|---|---|
+| `Artifact` `action: "list"` | `list_artifacts` (`query`: the page's title). Note the page's `slug` and its web address |
+| `Artifact` publish of a page file | `publish_files` when its schema takes a file on disk, else `publish_version` (`content`: the file's whole text); then `declare_capabilities` with that `slug`, the version it returned as `base_version`, and the same `capabilities`. For a new version of a page pass its `slug` and `base_version` |
+| `ArtifactData` `batch` | one `db_write`, one op per entry; or `db_write_files` when the entries have a `file_path` |
+| `ArtifactData` `get`, `list`, `query` | `db_get`, `db_list`, `db_query` |
+| `ArtifactData` `update` | `db_write` with an update op |
+
+A row is named by its path, `<collection>/<doc_id>` (`forms/<id>`, and `forms/<id>/questions/<qid>` for a question), and the page by its `slug` instead of its `url`. Read the tool's own
+schema for the exact field names of an op. **`<artifact url>` is the page's web address**, as `list_artifacts` or `publish_version`
+gives it: the slug alone is not a link the developer can open. **Look for a page with the title first**: one published from a
+computer is reused here, so there is usually nothing to publish. These page files are large (up to 500 KB): when there is no page
+and no tool takes the file from disk, do not retype it; ask the developer to publish it once from Claude Code on a computer.
+The hooks read both sets of tools.
+
 ## 1. The artifact (once per developer)
 
 `Artifact` → `action: "list"` → the artifact titled **AI-DLC question forms**. If the

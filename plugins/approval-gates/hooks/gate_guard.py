@@ -91,6 +91,7 @@ sys.path.insert(0, os.path.join(PLUGIN_ROOT, "scripts"))
 import judgment  # noqa: E402  (the agent's evaluation of the stage: a gates/ row without it is refused)
 import aidlc_links  # noqa: E402  (the registry of the pages published for each stage: the project panel lists them)
 import stage_graph  # noqa: E402  (the per-Unit stages of the project's stage graph: a Unit's last stage)
+import artifact_tools  # noqa: E402  (a cloud session's artifact tools, read as the desktop ones)
 import unit_rhythm as unit_of_checkout  # noqa: E402  (the Unit this checkout builds and its rhythm: a take or a claim)
 import map_bundle  # noqa: E402  (the project maps a gate needs: the guard asks the records whether the map is current)
 STALE_DAYS = 14  # another session's state file untouched for this long is removed when a state is saved
@@ -997,9 +998,10 @@ def check_gate_rows(tool_input):
 
 
 def link_of(pub):
-    """The link the developer gets: `<artifact url>#<gate id>`, the `#<gate id>` alone when the url is unknown."""
+    """The link the developer gets: `<artifact url>#<gate id>`. A cloud write names its page by a slug; until a result gave the
+    page's web address, the words `<artifact url>` stand for it."""
     url = str(pub.get("url", "")).strip()
-    return f"{url}#{pub.get('id', '')}"
+    return f"{url or NO_URL}#{pub.get('id', '')}"
 
 
 def epoch_of(stamp):
@@ -1076,7 +1078,7 @@ def link_then_ask(event, pub):
                 for block in content:
                     if not isinstance(block, dict):
                         continue
-                    if block.get("type") == "text" and needle in str(block.get("text", "")) and recent:
+                    if block.get("type") == "text" and holds(str(block.get("text", "")), needle) and recent:
                         key, asked = str(entry.get("uuid") or entry.get("timestamp") or ""), False
                     elif block.get("type") == "tool_use" and block.get("name") == "AskUserQuestion" and key is not None:
                         asked = True
@@ -1247,7 +1249,17 @@ def shown_text(text):
     return MD_LINK.sub(lambda m: " " + m.group(1) + " ", text)
 
 
+NO_URL = "<artifact url>"
+
+
+def holds(text, link):
+    """Whether a text carries the link; with the page's address unknown, any web address with its row's id."""
+    return re.search(link_pattern(link), text) is not None if link.startswith(NO_URL) else link in text
+
+
 def link_pattern(link):
+    if link.startswith(NO_URL):  # the page's address is not known here: any web address with this row's id
+        return r"https?://[^\s#<>]+" + re.escape(link[len(NO_URL):]) + r"(?![A-Za-z0-9_-]|\.[A-Za-z0-9])"
     return re.escape(link) + r"(?![A-Za-z0-9_-]|\.[A-Za-z0-9])"
 
 
@@ -1362,9 +1374,11 @@ def published_in_transcript(entries):
         if entry["type"] != "assistant":
             continue
         for block in blocks_of(entry):
-            if block.get("type") != "tool_use" or block.get("name") != "ArtifactData" or not isinstance(block.get("input"), dict):
+            if block.get("type") != "tool_use" or not isinstance(block.get("input"), dict):
                 continue
-            ti = block["input"]
+            name, ti = artifact_tools.as_desktop_call(block.get("name"), block["input"])
+            if name != "ArtifactData":
+                continue
             writes = [w for w in ti.get("writes") or [] if isinstance(w, dict)] if ti.get("action") == "batch" else [ti]
             for w in writes:
                 if w.get("collection") in ("bundles", "gates") and w.get("doc_id") and (w.get("op") or w.get("action")) == "set":
@@ -1655,8 +1669,8 @@ def say(event_name, text):
 
 def flush():
     if SAID:
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": SAID[0][0],
-                                                 "additionalContext": "\n".join(text for _name, text in SAID)}}))
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": SAID[0][0], "additionalContext":
+                                                 artifact_tools.for_cloud("\n".join(text for _name, text in SAID))}}))
 
 
 def id_matches(doc_id, intent, stage, unit):
@@ -2079,7 +2093,7 @@ def bare_link(event, pub, question):
 
 def stop_reason(what, steps, check):
     """A blocked stop has the shape of a refusal too."""
-    return "approval-gates: " + shaped(what, steps, check) + "\n" + RELEASE_HINT
+    return artifact_tools.for_cloud("approval-gates: " + shaped(what, steps, check) + "\n" + RELEASE_HINT)
 
 
 def post(event, project):
@@ -2176,6 +2190,7 @@ def main():
         return 0
     if not isinstance(event, dict):
         return 0
+    event = artifact_tools.desktop(event)
     name = event.get("hook_event_name")
     try:
         if name == "UserPromptSubmit":
@@ -2195,7 +2210,7 @@ def main():
         elif name == "Stop":
             stop(event, project)
     except Refusal as why:
-        print(f"{why}\n{RELEASE_HINT}", file=sys.stderr)
+        print(artifact_tools.for_cloud(f"{why}\n{RELEASE_HINT}"), file=sys.stderr)
         return 2
     except Exception:  # never break the call the engine's own hooks sit beside
         return 0

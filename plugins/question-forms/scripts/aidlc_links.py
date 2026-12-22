@@ -41,6 +41,10 @@ import re
 import sys
 import tempfile
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(1, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "artifact-tools"))  # in shared/ itself
+import artifact_tools  # noqa: E402  (a cloud session's artifact tools, read as the desktop ones)
+
 try:
     import fcntl
 except ImportError:  # not on Windows; a write there is not locked
@@ -273,7 +277,7 @@ def writes_in(tool_input):
 
 
 def transcript_calls(path):
-    """[(session id, timestamp, tool_input)] of the ArtifactData calls in a transcript."""
+    """[(session id, timestamp, tool_input)] of the ArtifactData calls in a transcript, a cloud session's own among them."""
     out = []
     try:
         with open(path, encoding="utf-8") as f:
@@ -285,8 +289,11 @@ def transcript_calls(path):
                 message = entry.get("message") if isinstance(entry, dict) else None
                 content = message.get("content") if isinstance(message, dict) else None
                 for block in content if isinstance(content, list) else []:
-                    if isinstance(block, dict) and block.get("type") == "tool_use" and str(block.get("name", "")).endswith("ArtifactData"):
-                        out.append((entry.get("sessionId", ""), entry.get("timestamp", ""), block.get("input") or {}))
+                    if not isinstance(block, dict) or block.get("type") != "tool_use":
+                        continue
+                    name, tool_input = artifact_tools.as_desktop_call(block.get("name", ""), block.get("input") or {})
+                    if str(name).endswith("ArtifactData"):
+                        out.append((entry.get("sessionId", ""), entry.get("timestamp", ""), tool_input))
     except OSError:
         pass
     return out

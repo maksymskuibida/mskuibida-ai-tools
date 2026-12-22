@@ -1,5 +1,16 @@
 # approval-gates changelog
 
+## 1.42.0
+
+Claude cloud sessions (marketplace 1.78.0). Templates changed: none; new script: `artifact_tools.py`, a copy of `shared/artifact-tools/`.
+
+- **The cloud's artifact tools count.** A cloud session has `mcp__claude-artifacts__db_write` and its siblings instead of `ArtifactData`.
+  The guard now reads both, in its events and in the transcript, so a page published in the cloud opens its gate and a refused write is
+  refused there too. On a computer nothing changes.
+- **The page's link in the cloud.** A cloud write names its page by a slug. The web address is taken from the results of
+  `list_artifacts` and `publish_version`; while none was seen, any web address with the row's id counts as the link.
+- **The skill and the guard's notes** say which cloud tool stands for which desktop one.
+
 ## 1.41.0
 
 Units that are taken: AI-DLC 2.12.0 (marketplace 1.77.0). Templates changed: none; new script: `unit_rhythm.py`.
