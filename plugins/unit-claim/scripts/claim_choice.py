@@ -227,9 +227,8 @@ def open_choice_for(project, unit):
 def mark_claimed(project, unit, **more):
     """Record that the Unit's answer was used by a claim that went through, so a later claim asks again. `more` is kept
     with it (`take`: the Unit was taken, so the choice is applied after it)."""
-    path = stored_path(project, unit)
-    choice = choice_for(project, unit)
-    if not choice or choice.get("claimedAt"):
+    path, choice = stored_path(project, unit), choice_for(project, unit)
+    if more.get("take") or not choice or choice.get("claimedAt"):  # a take selects a new intent: only its mark tells the answer
         path = taken_answer(project, unit) or path
         choice = load(path)
     if choice and not choice.get("claimedAt"):

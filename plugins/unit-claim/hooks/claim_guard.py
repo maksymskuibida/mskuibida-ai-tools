@@ -68,7 +68,7 @@ def tokens_of(line):
 
 def segments(command):
     out = []
-    for line in command.splitlines():
+    for line in re.sub(r"\\\r?\n", " ", command).splitlines():  # a backslash at a line's end goes on with the command
         try:
             toks = tokens_of(line)
         except ValueError:
@@ -121,12 +121,18 @@ def positional(tokens):
     return None
 
 
+def routed(rest):
+    """The words after `aidlc` without the options before them (`--quiet`, `--project-dir <dir>`) and without `engine`."""
+    while rest and rest[0].startswith("-"):
+        rest = rest[2:] if rest[0] in VALUE_OPTIONS else rest[1:]
+    return rest[1:] if rest[:1] == ["engine"] else rest
+
+
 def unit_args(base, rest, verb):
     """The arguments of `aidlc-unit.ts <verb> ...`, `aidlc unit <verb> ...` or `aidlc engine unit <verb> ...`, else None."""
     if base.startswith("aidlc-unit") and rest[:1] == [verb]:
         return rest[1:]
-    if rest[:1] == ["engine"]:
-        rest = rest[1:]
+    rest = routed(rest)
     return rest[2:] if rest[:2] == ["unit", verb] else None
 
 
@@ -148,13 +154,17 @@ def takes(command):
 
 
 def goes_on(command):
-    """Whether a command asks the engine for its next step (`orchestrate next` or `continue`, or `aidlc-orchestrate.ts ...`)."""
+    """Whether a command asks the engine for its next step (`aidlc [engine orchestrate] next` or
+    `continue`, or `aidlc-orchestrate.ts ...`)."""
     for seg in segments(command) if "next" in command or "continue" in command else []:
         for i, tok in enumerate(seg):
-            base, rest = os.path.basename(tok), seg[i + 1:i + 4]
+            base, rest = os.path.basename(tok), seg[i + 1:]
             if base.startswith("aidlc-orchestrate") and rest[:1] and rest[0] in ("next", "continue"):
                 return True
-            if base.startswith("aidlc") and rest[:2] == ["engine", "orchestrate"] and rest[2:] and rest[2] in ("next", "continue"):
+            words = routed(rest) if base == "aidlc" else []
+            if words[:1] == ["orchestrate"]:
+                words = words[1:]
+            if words[:1] in (["next"], ["continue"]):
                 return True
     return False
 

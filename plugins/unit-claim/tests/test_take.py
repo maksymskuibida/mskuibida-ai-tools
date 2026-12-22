@@ -82,7 +82,9 @@ class TakeCase(Case):
 class TestBeforeTheTake(TakeCase):
     def test_every_spelling_is_refused_until_the_answer(self):
         for command in (TAKE, TAKE.replace("aidlc engine unit", "aidlc unit"), f"bun .claude/tools/aidlc-unit.ts take {UNIT} --plan {PLAN}",
-                        f"cd x && {TAKE} 2>&1 | head -5", f"aidlc engine unit take --plan {PLAN} {UNIT}"):
+                        f"cd x && {TAKE} 2>&1 | head -5", f"aidlc engine unit take --plan {PLAN} {UNIT}",
+                        TAKE.replace("aidlc ", "aidlc --quiet "), TAKE.replace("aidlc ", "aidlc --project-dir . "),
+                        f"aidlc engine unit take \\\n  {UNIT} --plan {PLAN}"):
             code, _out, err = self.bash(command)
             self.assertEqual(code, 2, command)
             self.assertIn(f"questions --unit {UNIT}", err)
@@ -115,6 +117,8 @@ class TestBeforeTheTake(TakeCase):
         self.assertEqual(guard.takes(TAKE), [(UNIT, PLAN)])
         self.assertEqual(guard.takes("echo take it"), [])
         for command, goes in (("aidlc engine orchestrate next", True), ("bun x/aidlc-orchestrate.ts continue abc", True),
+                              ("aidlc next", True), ("aidlc continue abc", True), ("aidlc --project-dir . engine orchestrate next", True),
+                              ("aidlc engine unit list next", False), ("ls aidlc/next", False),
                               ("aidlc engine orchestrate report --stage x --result skipped --reason next", False)):
             self.assertEqual(guard.goes_on(command), goes, command)
 
@@ -192,6 +196,24 @@ class TestAfterTheTake(TakeCase):
         self.answer()
         self.took({"stdout": '{"error":"someone has it"}'})
         self.assertFalse(self.status()["used"])
+
+
+    def test_the_newest_answer_is_the_one_applied(self):
+        """An answer left open under `no-intent` by a take that failed is not used for a later take."""
+        intents = os.path.join(self.project, "aidlc", "spaces", "default", "intents")
+        os.remove(os.path.join(intents, "active-intent"))
+        self.answer("none", "unit-end")
+        self.assertEqual(self.bash(TAKE)[0], 0)
+        self.took({"stdout": '{"error":"waits for another Unit"}'})
+        os.makedirs(os.path.join(intents, "261220-other"))
+        with open(os.path.join(intents, "active-intent"), "w") as f:
+            f.write("261220-other\n")
+        self.answer(",".join(DESIGN), "per-stage")
+        path = os.path.join(self.data, "answers", cc.project_key(self.project), cc.NO_INTENT, UNIT + ".json")
+        cc.write(path, dict(cc.load(path), taking="2020-01-01T00:00:00Z"))  # the first take was let through a while ago
+        self.assertEqual(self.bash(TAKE)[0], 0)
+        self.build(rhythm=("stage-major", "disabled"))
+        self.assertNotIn("unit-end", self.took())
 
 
 class TestCarryOn(TakeCase):
