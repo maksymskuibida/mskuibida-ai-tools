@@ -50,16 +50,17 @@ export const AVAILABILITY_TTL_MS = 24 * 60 * 60 * 1000
 /** How long "this model is refused" is trusted: a plan can change, so it is asked again sooner. */
 export const UNAVAILABLE_TTL_MS = 60 * 60 * 1000
 
-// A turn.step rewrite must name a full model id: the engine sends an alias such as
-// `haiku` raw (logging `unrecognized_model`) instead of resolving it. The engine
-// resolves aliases on its own paths (`/model`, `--model`) from the ANTHROPIC_DEFAULT_*_MODEL
-// variables, then its built-in ids; a mod has no resolver, so register.tsx reads the
-// variables and falls back to this table. Bump it when new model versions ship.
+// FALLBACK ONLY. The id a tier is named and routed by comes from Claude Code itself: register.tsx
+// probes the alias (`model: 'opus'`) and reads the id the engine resolved it to from the result's
+// `model`, after the ANTHROPIC_DEFAULT_*_MODEL override. This table is used only when neither is
+// there (no override, and a probe that gave no usable id). A turn.step rewrite must name a full
+// model id, never an alias: the engine sends an alias raw (logging `unrecognized_model`) instead of
+// resolving it. Refresh it now and then, but nothing breaks when it is stale.
 export const MODEL_IDS: Record<ModelFitAlias, string> = {
   haiku: 'claude-haiku-5-5',
-  sonnet: 'claude-sonnet-5-5',
-  opus: 'claude-opus-5-5',
-  fable: 'claude-fable-5-1',
+  sonnet: 'claude-sonnet-5-6',
+  opus: 'claude-opus-5-6',
+  fable: 'claude-fable-5-2',
 }
 
 // Byte-identical to evals/prompts/candidate.txt: evals/check-prompt-sync.mjs fails CI if they drift,
@@ -259,11 +260,35 @@ export function tierOfModel(model: string): FitTier | undefined {
   return undefined
 }
 
+/**
+ * The id Claude Code resolved an alias to, made fit to name and route by: undefined when it is
+ * missing, empty, or of another family than the tier asked for. A context-window suffix such as
+ * `[1m]` is cut: it is a variant of the session, not part of the model, and `turn.step` wants the id.
+ */
+export function liveModelId(tier: FitTier, returned: unknown): string | undefined {
+  if (typeof returned !== 'string') return undefined
+
+  const id = returned.trim().replace(/\[[^\]]*\]$/, '').trim()
+
+  return id !== '' && tierOfModel(id) === tier ? id : undefined
+}
+
+/**
+ * A cheap check before the live id is known: could this `availableModels` list admit any model of
+ * the tier? True for an empty list, or when some entry is the alias or names the family. Only a
+ * list that never mentions the family rules the tier out without asking Claude Code about it.
+ */
+export function mayBeListed(tier: FitTier, availableModels: unknown): boolean {
+  if (!Array.isArray(availableModels) || availableModels.length === 0) return true
+
+  return availableModels.some(entry => typeof entry === 'string' && entry.trim() !== '' && tierOfModel(entry.trim()) === tier)
+}
+
 export function aliasOfTier(tier: FitTier): ModelFitAlias {
   return ALIASES[tier] as ModelFitAlias
 }
 
-/** The full model id a routed request is sent with, when no environment override names one. */
+/** The fallback id for an alias: used only when no override and no live id from Claude Code is known. */
 export function modelIdFor(alias: ModelFitAlias): string {
   return MODEL_IDS[alias]
 }

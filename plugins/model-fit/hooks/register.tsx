@@ -19,6 +19,8 @@ import {
   judgeProbe,
   judgeProbeRejection,
   listedIn,
+  liveModelId,
+  mayBeListed,
   modelIdFor,
   parseVerdict,
   reachableTier,
@@ -97,8 +99,8 @@ async function claimCheck($: EngineInterface): Promise<boolean> {
 }
 
 // The id the engine would resolve the alias to: the person's ANTHROPIC_DEFAULT_*_MODEL
-// override first, else the table. Each name is a literal, as `$.env.get` requires.
-async function resolveModelId($: EngineInterface, alias: ModelFitAlias): Promise<string> {
+// The person's ANTHROPIC_DEFAULT_*_MODEL override for an alias, if any. Each name is a literal, as `$.env.get` requires.
+async function envOverride($: EngineInterface, alias: ModelFitAlias): Promise<string | undefined> {
   let override: string | undefined
 
   try {
@@ -120,27 +122,68 @@ async function resolveModelId($: EngineInterface, alias: ModelFitAlias): Promise
     override = undefined
   }
 
-  return override !== undefined && override.trim() !== '' ? override.trim() : modelIdFor(alias)
+  return override !== undefined && override.trim() !== '' ? override.trim() : undefined
 }
 
-type Availability = Record<string, { ok: boolean; at: number }>
+// What is remembered about a model asked about by `request` (the alias, or the override's id): did
+// it answer, when, and the id Claude Code resolved it to (null: it said none). Entries from before
+// the live ids (3.0.0: keyed by model id, no `id`) are not entries: `readEntry` skips them.
+type Entry = { ok: boolean; at: number; id: string | null }
+type Availability = Record<string, Entry>
 
-// One short question to the model itself says whether this plan can use it; judgeProbe reads the
-// reply (only a clear answer about the model is definite and worth remembering). The status line
-// is up while it waits.
-async function probeModel($: EngineInterface, modelId: string): Promise<{ ok: boolean; isDefinite: boolean }> {
+function readEntry(raw: unknown): Entry | undefined {
+  if (typeof raw !== 'object' || raw === null) return undefined
+
+  const { ok, at, id } = raw as Record<string, unknown>
+
+  if (typeof ok !== 'boolean' || typeof at !== 'number' || !Number.isFinite(at)) return undefined
+  if (id !== null && typeof id !== 'string') return undefined
+  if (!('id' in raw)) return undefined
+
+  return { ok, at, id }
+}
+
+async function readCache($: EngineInterface): Promise<Availability> {
+  try {
+    const stored = await $.store.get(AVAILABILITY_KEY)
+
+    if (typeof stored !== 'object' || stored === null || Array.isArray(stored)) return {}
+
+    return Object.fromEntries(
+      Object.entries(stored).flatMap(([key, raw]) => {
+        const entry = readEntry(raw)
+
+        return entry === undefined ? [] : [[key, entry] as const]
+      }),
+    )
+  } catch {
+    return {}
+  }
+}
+
+// The id Haiku answered the classifier with, kept for naming Haiku: it is never probed.
+let liveHaiku: string | undefined
+
+// One short question to the model itself says whether this plan can use it, and what id Claude
+// Code resolves it to: judgeProbe reads the reply (only a clear answer about the model is definite
+// and worth remembering). `request` is the alias, or the override's id. The status line is up while
+// it waits.
+async function probeModel(
+  $: EngineInterface,
+  request: string,
+): Promise<{ ok: boolean; isDefinite: boolean; returned?: unknown }> {
   $.ui.status(copy.checking)
 
   try {
     const answer = await $.model.complete({
-      model: modelId,
+      model: request,
       prompt: 'ok',
       maxTokens: PROBE_MAX_TOKENS,
       effort: 'low',
       timeoutMs: PROBE_TIMEOUT_MS,
     })
 
-    return judgeProbe(answer)
+    return { ...judgeProbe(answer), returned: answer.model }
   } catch (error) {
     return judgeProbeRejection(error instanceof Error ? error.message : String(error))
   } finally {
@@ -148,20 +191,45 @@ async function probeModel($: EngineInterface, modelId: string): Promise<{ ok: bo
   }
 }
 
-// Only `auto` asks the model. The answer is kept per model id (the engine exposes no account to key
-// it by): a yes for a day, a no for an hour, and nothing at all for an answer that is not about the
-// model. A clock that cannot be read means nothing in the cache can be trusted, and nothing is written.
-async function isAvailable($: EngineInterface, modelId: string): Promise<boolean> {
-  let cache: Availability = {}
+type Resolved = { id: string; ok: boolean; isProbed: boolean }
+
+// The model a tier means, in one place, for the dialog, the toasts and the route alike. The id is:
+// the ANTHROPIC_DEFAULT_*_MODEL override; else the id Claude Code resolved the alias to (read from
+// the availability probe, so one call gives both); else the last such id remembered; else the
+// MODEL_IDS table. The probe asks with the alias (or the override's id), never the table's id. A
+// remembered answer is used for a day (a no, an hour); an answer that is not about the model
+// (a transient error) is not remembered and never replaces a known id. A clock that cannot be read
+// means nothing in the cache can be trusted, and nothing is written. Haiku is never probed: the
+// classifier's own reply names it. With `mayProbe` false only what is remembered is read.
+// `memo` keeps one question's answers, so every line of it names the same id.
+async function resolveTier(
+  $: EngineInterface,
+  tier: FitTier,
+  memo: Map<FitTier, Resolved>,
+  mayProbe: boolean,
+): Promise<Resolved> {
+  const held = memo.get(tier)
+
+  if (held !== undefined && (held.isProbed || !mayProbe)) return held
+
+  const resolved = await resolveFresh($, tier, mayProbe)
+
+  memo.set(tier, resolved)
+
+  return resolved
+}
+
+async function resolveFresh($: EngineInterface, tier: FitTier, mayProbe: boolean): Promise<Resolved> {
+  const alias = aliasOfTier(tier)
+  const override = await envOverride($, alias)
+  const table = modelIdFor(alias)
+
+  if (tier === 0) return { id: override ?? liveHaiku ?? table, ok: true, isProbed: true }
+
+  const request = override ?? alias
+  const cache = await readCache($)
+  const known = cache[request]
   let now: number | undefined
-
-  try {
-    const stored = await $.store.get(AVAILABILITY_KEY)
-
-    cache = typeof stored === 'object' && stored !== null ? (stored as Availability) : {}
-  } catch {
-    cache = {}
-  }
 
   try {
     now = await $.clock.now()
@@ -169,41 +237,56 @@ async function isAvailable($: EngineInterface, modelId: string): Promise<boolean
     now = undefined
   }
 
-  const known = cache[modelId]
+  const isFresh =
+    known !== undefined && now !== undefined && now > 0 && now - known.at < (known.ok ? AVAILABILITY_TTL_MS : UNAVAILABLE_TTL_MS)
 
-  if (known !== undefined && now !== undefined && now > 0 && now - known.at < (known.ok ? AVAILABILITY_TTL_MS : UNAVAILABLE_TTL_MS)) {
-    return known.ok
+  if (known !== undefined && isFresh) {
+    return { id: override ?? known.id ?? table, ok: known.ok, isProbed: true }
   }
 
-  const result = await probeModel($, modelId)
+  if (!mayProbe) return { id: override ?? known?.id ?? table, ok: true, isProbed: false }
+
+  const result = await probeModel($, request)
+  const live = liveModelId(tier, result.returned)
+  const id = override ?? live ?? known?.id ?? table
 
   if (result.isDefinite && now !== undefined && now > 0) {
     try {
-      await $.store.set(AVAILABILITY_KEY, { ...cache, [modelId]: { ok: result.ok, at: now } })
+      await $.store.set(AVAILABILITY_KEY, { ...cache, [request]: { ok: result.ok, at: now, id: live ?? known?.id ?? null } })
     } catch {
       // Without the store the next check simply asks again.
     }
   }
 
-  return result.ok
+  return { id, ok: result.ok, isProbed: true }
 }
 
 // Whether the person can use a tier: under their `highestModel` cap, on the engine's own
 // `availableModels` allowlist (haiku too), and (in `auto` only) answering when asked. Haiku itself
-// is never probed: the classifier runs on it.
-async function isAllowed($: EngineInterface, tier: FitTier): Promise<boolean> {
+// is never probed: the classifier runs on it. Outside `auto` the tier is still asked once, for the id
+// it resolves to, but the answer is not an availability verdict. The allowlist is judged against the
+// live id, which is known only after that call, so only a list that never mentions the tier's family
+// rules it out before it.
+async function isAllowed($: EngineInterface, tier: FitTier, memo: Map<FitTier, Resolved>): Promise<boolean> {
   if (tier > capTier(highestModel)) return false
 
   const alias = aliasOfTier(tier)
-  const modelId = await resolveModelId($, alias)
+  let availableModels: unknown
 
   try {
-    if (!listedIn(alias, modelId, (await $.settings.read()).availableModels)) return false
+    availableModels = (await $.settings.read()).availableModels
   } catch {
     // Settings that cannot be read are no allowlist.
+    availableModels = undefined
   }
 
-  return highestModel === 'auto' && tier > 0 ? isAvailable($, modelId) : true
+  if (!mayBeListed(tier, availableModels)) return false
+
+  const resolved = await resolveTier($, tier, memo, true)
+
+  if (!listedIn(alias, resolved.id, availableModels)) return false
+
+  return highestModel === 'auto' && tier > 0 ? resolved.ok : true
 }
 
 async function contextTokens($: EngineInterface): Promise<number> {
@@ -229,6 +312,10 @@ async function classify($: EngineInterface, prompt: string): Promise<Verdict | u
         effort: 'low',
         timeoutMs: CLASSIFIER_TIMEOUT_MS,
       })
+
+      const named = liveModelId(0, answer.model)
+
+      if (named !== undefined) liveHaiku = named
 
       return answer.isAnswered ? parseVerdict(answer.text) : undefined
     } catch {
@@ -295,7 +382,8 @@ async function chooseModel(
 
   // The classifier's tier may be one this person cannot use: the nearest usable tier between
   // theirs and that one is what is offered, and nothing usable there means the model fits.
-  const tier = await reachableTier(verdict.tier, currentTier, wanted => isAllowed($, wanted))
+  const memo = new Map<FitTier, Resolved>()
+  const tier = await reachableTier(verdict.tier, currentTier, wanted => isAllowed($, wanted, memo))
 
   if (tier === currentTier) {
     $.ui.toast(copy.bestAvailable(currentName))
@@ -310,11 +398,11 @@ async function chooseModel(
   }
 
   const target = aliasOfTier(tier)
-  const targetId = await resolveModelId($, target)
+  const targetId = (await resolveTier($, tier, memo, true)).id
   const targetName = displayName(targetId)
   // The classifier's reason was for the tier it wanted: when what is offered is another, say so.
   const reason =
-    tier === verdict.tier ? verdict.reason : copy.fallbackReason(displayName(await resolveModelId($, aliasOfTier(verdict.tier))), targetName)
+    tier === verdict.tier ? verdict.reason : copy.fallbackReason(displayName((await resolveTier($, verdict.tier, memo, false)).id), targetName)
 
   const isSwitch = await askToSwitch(
     $,

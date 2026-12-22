@@ -4,7 +4,7 @@
     "name": "Maksym Skuibida"
   },
   "description": "Maksym Skuibida's personal Claude Code tooling — small, opinionated plugins.",
-  "version": "1.75.0",
+  "version": "1.76.0",
   "plugins": [
     {
       "name": "response-format",
@@ -22,7 +22,7 @@
       "name": "model-fit",
       "source": "./plugins/model-fit",
       "description": "Before the first real task of a session, a quick Haiku check asks whether the session model fits it, on four tiers (Haiku, Sonnet, Opus, Fable); on a mismatch you get a Switch or Stay dialog before anything runs. It respects your cap and availableModels setting and, in auto, probes each model once a day; a transient error counts as available.",
-      "version": "3.0.0"
+      "version": "3.1.0"
     },
     {
       "name": "project-panel",

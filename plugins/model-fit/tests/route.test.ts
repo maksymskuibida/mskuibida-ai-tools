@@ -5,10 +5,10 @@ import { HAIKU, OPUS, SONNET, endTurn, mountWorld, newWorld, settle, step, submi
 import type { World } from './kit'
 
 const TASK = 'Design the cross-service migration for the ledger'
-const PICKER = 'Pick Opus 5.5 in the model picker to keep it for the session'
+const PICKER = 'Pick Opus 5.6 in the model picker to keep it for the session'
 
 async function switchedToOpus($: Engine, on: Parameters<typeof mountWorld>[0], overrides: Partial<World> = {}) {
-  const world = newWorld({ replies: [verdict('opus', 'cross-service design')], answer: 'Switch to Opus 5.5', ...overrides })
+  const world = newWorld({ replies: [verdict('opus', 'cross-service design')], answer: 'Switch to Opus 5.6', ...overrides })
   const seen = mountWorld(on, world)
   const result = await submit($, TASK)
 
@@ -21,13 +21,13 @@ describe('Switch', () => {
 
     expect(result.text).toBe(TASK)
     expect(result.context).toHaveLength(1)
-    expect(result.context?.[0]).toContain('Opus 5.5')
-    expect(result.context?.[0]).toContain('Sonnet 5.5')
-    expect(seen.toasts).toEqual(['This task runs on Opus 5.5'])
+    expect(result.context?.[0]).toContain('Opus 5.6')
+    expect(result.context?.[0]).toContain('Sonnet 5.6')
+    expect(seen.toasts).toEqual(['This task runs on Opus 5.6'])
   })
 
   test('context other plugins attached stays, ours is added after it', async ($, on) => {
-    mountWorld(on, newWorld({ replies: [verdict('opus')], answer: 'Switch to Opus 5.5' }))
+    mountWorld(on, newWorld({ replies: [verdict('opus')], answer: 'Switch to Opus 5.6' }))
 
     const result = await $.prompt.submit({ text: TASK, wait: false, origin: { kind: 'composer' }, context: ['earlier note'] })
 
@@ -99,7 +99,7 @@ describe('Switch', () => {
 
     expect(seen.commands).toEqual([{ command: 'model', args: 'opus' }])
     expect(world.model).toBe(OPUS)
-    expect(seen.toasts).toEqual(['This task runs on Opus 5.5'])
+    expect(seen.toasts).toEqual(['This task runs on Opus 5.6'])
   })
 
   test('when /model is refused the routing is still over and the picker is pointed at', async ($, on) => {
@@ -111,7 +111,7 @@ describe('Switch', () => {
     await step($, SONNET, { turnId: 'turn-2' })
 
     expect(seen.commands).toEqual([{ command: 'model', args: 'opus' }])
-    expect(seen.toasts).toEqual(['This task runs on Opus 5.5', PICKER])
+    expect(seen.toasts).toEqual(['This task runs on Opus 5.6', PICKER])
     expect(seen.steps.map(s => s.model)).toEqual([OPUS, SONNET])
   })
 
@@ -125,7 +125,7 @@ describe('Switch', () => {
 
     expect(seen.commands).toEqual([])
     expect(seen.steps.map(s => s.model)).toEqual([OPUS, SONNET])
-    expect(seen.toasts).toEqual(['This task runs on Opus 5.5', PICKER])
+    expect(seen.toasts).toEqual(['This task runs on Opus 5.6', PICKER])
   })
 
   test('the person picking another model by hand during the turn wins over the routing', async ($, on) => {
@@ -186,7 +186,7 @@ describe('Switch', () => {
   })
 
   test('the override of another tier is not used, and an empty one is ignored', async ($, on) => {
-    const world = newWorld({ replies: [verdict('opus')], answer: 'Switch to Opus 5.5', env: { ANTHROPIC_DEFAULT_SONNET_MODEL: 'custom-sonnet', ANTHROPIC_DEFAULT_OPUS_MODEL: '  ' } })
+    const world = newWorld({ replies: [verdict('opus')], answer: 'Switch to Opus 5.6', env: { ANTHROPIC_DEFAULT_SONNET_MODEL: 'custom-sonnet', ANTHROPIC_DEFAULT_OPUS_MODEL: '  ' } })
     const seen = mountWorld(on, world)
 
     await submit($, TASK)
@@ -201,7 +201,7 @@ const DESKTOP = ['desktop'] as const
 describe('Switch where the session cannot change its own model', () => {
   for (const surfaces of [['desktop'], ['vscode'], ['mobile']] as const) {
     test(`${surfaces[0]}: the prompt is held and put back in the box, nothing is routed, no /model`, async ($, on) => {
-      const world = newWorld({ surfaces: [...surfaces], replies: [verdict('opus')], answer: 'Switch to Opus 5.5' })
+      const world = newWorld({ surfaces: [...surfaces], replies: [verdict('opus')], answer: 'Switch to Opus 5.6' })
       const seen = mountWorld(on, world)
 
       const result = await submit($, TASK, { kind: 'sdk' })
@@ -209,7 +209,7 @@ describe('Switch where the session cannot change its own model', () => {
       await endTurn($)
       await settle()
 
-      expect(result).toEqual({ drop: 'Pick Opus 5.5 in the model picker, then press Enter — your prompt is back in the box' })
+      expect(result).toEqual({ drop: 'Pick Opus 5.6 in the model picker, then press Enter — your prompt is back in the box' })
       expect(seen.fills).toEqual([{ text: TASK, mode: 'replace' }])
       expect(seen.submitted).toHaveLength(0)
       expect(seen.commands).toEqual([])
@@ -219,7 +219,7 @@ describe('Switch where the session cannot change its own model', () => {
   }
 
   test('the text goes back as typed, not trimmed', async ($, on) => {
-    const world = newWorld({ surfaces: [...DESKTOP], replies: [verdict('opus')], answer: 'Switch to Opus 5.5' })
+    const world = newWorld({ surfaces: [...DESKTOP], replies: [verdict('opus')], answer: 'Switch to Opus 5.6' })
     const seen = mountWorld(on, world)
 
     await submit($, `  ${TASK}\n`, { kind: 'sdk' })
@@ -228,27 +228,27 @@ describe('Switch where the session cannot change its own model', () => {
   })
 
   test('a box that will not take the text: still a drop, with the resend wording', async ($, on) => {
-    const world = newWorld({ surfaces: [...DESKTOP], replies: [verdict('opus')], answer: 'Switch to Opus 5.5', fill: 'refused' })
+    const world = newWorld({ surfaces: [...DESKTOP], replies: [verdict('opus')], answer: 'Switch to Opus 5.6', fill: 'refused' })
     const seen = mountWorld(on, world)
 
     const result = await submit($, TASK, { kind: 'sdk' })
 
-    expect(result).toEqual({ drop: 'Pick Opus 5.5 in the model picker, then send your prompt again' })
+    expect(result).toEqual({ drop: 'Pick Opus 5.6 in the model picker, then send your prompt again' })
     expect(seen.fills).toHaveLength(1)
     expect(seen.commands).toEqual([])
   })
 
   test('a fill that throws: still a drop, with the resend wording', async ($, on) => {
-    const world = newWorld({ surfaces: [...DESKTOP], replies: [verdict('opus')], answer: 'Switch to Opus 5.5', fill: 'throws' })
+    const world = newWorld({ surfaces: [...DESKTOP], replies: [verdict('opus')], answer: 'Switch to Opus 5.6', fill: 'throws' })
     mountWorld(on, world)
 
     const result = await submit($, TASK, { kind: 'sdk' })
 
-    expect(result).toEqual({ drop: 'Pick Opus 5.5 in the model picker, then send your prompt again' })
+    expect(result).toEqual({ drop: 'Pick Opus 5.6 in the model picker, then send your prompt again' })
   })
 
   test('the session stays checked: the resent prompt goes through with no classifier call', async ($, on) => {
-    const world = newWorld({ surfaces: [...DESKTOP], replies: [verdict('opus')], answer: 'Switch to Opus 5.5' })
+    const world = newWorld({ surfaces: [...DESKTOP], replies: [verdict('opus')], answer: 'Switch to Opus 5.6' })
     const seen = mountWorld(on, world)
 
     await submit($, TASK, { kind: 'sdk' })
@@ -262,7 +262,7 @@ describe('Switch where the session cannot change its own model', () => {
   })
 
   test('Stay on such a host runs the prompt on the current model, as anywhere', async ($, on) => {
-    const world = newWorld({ surfaces: [...DESKTOP], replies: [verdict('opus')], answer: 'Stay on Sonnet 5.5' })
+    const world = newWorld({ surfaces: [...DESKTOP], replies: [verdict('opus')], answer: 'Stay on Sonnet 5.6' })
     const seen = mountWorld(on, world)
 
     const result = await submit($, TASK, { kind: 'sdk' })
@@ -282,17 +282,17 @@ describe('Switch where the session cannot change its own model', () => {
   })
 
   test('a fit and the cost rules behave as on a terminal', async ($, on) => {
-    const world = newWorld({ surfaces: [...DESKTOP], model: OPUS, replies: [verdict('haiku')], tokens: 45_000, answer: 'Stay on Opus 5.5' })
+    const world = newWorld({ surfaces: [...DESKTOP], model: OPUS, replies: [verdict('haiku')], tokens: 45_000, answer: 'Stay on Opus 5.6' })
     const seen = mountWorld(on, world)
 
     await submit($, TASK, { kind: 'sdk' })
 
     expect(seen.asked).toHaveLength(1)
-    expect(seen.asked[0]?.options).toEqual(['Switch to Haiku 5.5', 'Stay on Opus 5.5'])
+    expect(seen.asked[0]?.options).toEqual(['Switch to Haiku 5.5', 'Stay on Opus 5.6'])
   })
 
   test('a terminal beside the app can still switch itself: routed, and /model at the end', async ($, on) => {
-    const world = newWorld({ surfaces: ['desktop', 'terminal'], replies: [verdict('opus')], answer: 'Switch to Opus 5.5' })
+    const world = newWorld({ surfaces: ['desktop', 'terminal'], replies: [verdict('opus')], answer: 'Switch to Opus 5.6' })
     const seen = mountWorld(on, world)
 
     const result = await submit($, TASK)
@@ -316,7 +316,7 @@ describe('Switch where the session cannot change its own model', () => {
 
 describe('Stay', () => {
   test('choosing Stay leaves the prompt and every step as they were', async ($, on) => {
-    const world = newWorld({ replies: [verdict('opus')], answer: 'Stay on Sonnet 5.5' })
+    const world = newWorld({ replies: [verdict('opus')], answer: 'Stay on Sonnet 5.6' })
     const seen = mountWorld(on, world)
 
     const result = await submit($, TASK)

@@ -3,7 +3,7 @@ import { describe, expect, test } from 'claude-code/testing'
 import { OPUS, SONNET, VOTES, mountWorld, newWorld, settle, step, submit, verdict } from './kit'
 
 const TASK = 'Refactor the payment retry loop to use backoff'
-const SWITCH_TO_OPUS = 'Switch to Opus 5.5'
+const SWITCH_TO_OPUS = 'Switch to Opus 5.6'
 
 describe('what is checked', () => {
   test('a chat is not a task: no dialog, not checked, the next prompt is classified again', async ($, on) => {
@@ -18,7 +18,7 @@ describe('what is checked', () => {
 
     await submit($, TASK)
     expect(seen.completes).toBe(2)
-    expect(seen.toasts).toEqual(['Sonnet 5.5 fits this task'])
+    expect(seen.toasts).toEqual(['Sonnet 5.6 fits this task'])
   })
 
   test('a task that fits: toast, no dialog, prompt untouched, checked for good', async ($, on) => {
@@ -28,7 +28,7 @@ describe('what is checked', () => {
     const result = await submit($, TASK)
 
     expect(result).toEqual({ text: TASK })
-    expect(seen.toasts).toEqual(['Sonnet 5.5 fits this task'])
+    expect(seen.toasts).toEqual(['Sonnet 5.6 fits this task'])
     expect(seen.asked).toHaveLength(0)
 
     await submit($, 'Now add a test for the new backoff behaviour')
@@ -110,7 +110,7 @@ describe('when the classifier fails', () => {
 
     await submit($, TASK)
     expect(seen.completes).toBe(3)
-    expect(seen.toasts).toEqual(['Sonnet 5.5 fits this task'])
+    expect(seen.toasts).toEqual(['Sonnet 5.6 fits this task'])
   })
 
   test('a reply wrapped in prose or a code fence is still read', async ($, on) => {
@@ -118,32 +118,32 @@ describe('when the classifier fails', () => {
 
     await submit($, TASK)
 
-    expect(seen.toasts).toEqual(['Sonnet 5.5 fits this task'])
+    expect(seen.toasts).toEqual(['Sonnet 5.6 fits this task'])
   })
 })
 
 describe('the dialog', () => {
   test('a small context and a mismatch asks, with the right labels and header', async ($, on) => {
-    const seen = mountWorld(on, newWorld({ replies: [verdict('opus', 'cross-service design')], tokens: 3_000, answer: 'Stay on Sonnet 5.5' }))
+    const seen = mountWorld(on, newWorld({ replies: [verdict('opus', 'cross-service design')], tokens: 3_000, answer: 'Stay on Sonnet 5.6' }))
 
     const result = await submit($, TASK)
 
     expect(seen.asked).toEqual([
-      { question: 'Switch to Opus 5.5 for this task?', header: 'Model fit', options: [SWITCH_TO_OPUS, 'Stay on Sonnet 5.5'] },
+      { question: 'Switch to Opus 5.6 for this task?', header: 'Model fit', options: [SWITCH_TO_OPUS, 'Stay on Sonnet 5.6'] },
     ])
     expect(result).toEqual({ text: TASK })
   })
 
   test('a mismatch downwards asks too', async ($, on) => {
-    const seen = mountWorld(on, newWorld({ model: 'claude-opus-5-5', replies: [verdict('haiku', 'a log lookup')], answer: 'Stay on Opus 5.5' }))
+    const seen = mountWorld(on, newWorld({ model: 'claude-opus-5-6', replies: [verdict('haiku', 'a log lookup')], answer: 'Stay on Opus 5.6' }))
 
     await submit($, 'Grep the logs for the last three timeouts')
 
-    expect(seen.asked[0]?.options).toEqual(['Switch to Haiku 5.5', 'Stay on Opus 5.5'])
+    expect(seen.asked[0]?.options).toEqual(['Switch to Haiku 5.5', 'Stay on Opus 5.6'])
   })
 
   test('the session is checked once the dialog was shown, answer or not', async ($, on) => {
-    const seen = mountWorld(on, newWorld({ replies: [verdict('opus')], answer: 'Stay on Sonnet 5.5' }))
+    const seen = mountWorld(on, newWorld({ replies: [verdict('opus')], answer: 'Stay on Sonnet 5.6' }))
 
     await submit($, TASK)
     await submit($, 'And the next change is to rename the module')
@@ -158,17 +158,17 @@ describe('the dialog', () => {
     const result = await submit($, TASK)
 
     expect(seen.asked).toHaveLength(0)
-    expect(seen.toasts).toEqual(['Staying on Sonnet 5.5 — a switch now would re-read the whole context'])
+    expect(seen.toasts).toEqual(['Staying on Sonnet 5.6 — a switch now would re-read the whole context'])
     expect(result).toEqual({ text: TASK })
   })
 
   test('a large context and a two-tier gap asks', async ($, on) => {
-    const seen = mountWorld(on, newWorld({ model: 'claude-opus-5-5', replies: [verdict('haiku', 'a lookup')], tokens: 45_000, answer: 'Stay on Opus 5.5' }))
+    const seen = mountWorld(on, newWorld({ model: 'claude-opus-5-6', replies: [verdict('haiku', 'a lookup')], tokens: 45_000, answer: 'Stay on Opus 5.6' }))
 
     await submit($, 'Find where the retry count is configured')
 
     expect(seen.asked).toHaveLength(1)
-    expect(seen.asked[0]?.options).toEqual(['Switch to Haiku 5.5', 'Stay on Opus 5.5'])
+    expect(seen.asked[0]?.options).toEqual(['Switch to Haiku 5.5', 'Stay on Opus 5.6'])
   })
 
   test('past 180k tokens nothing is offered, even a two-tier gap', async ($, on) => {
@@ -177,12 +177,12 @@ describe('the dialog', () => {
     const result = await submit($, 'Find where the retry count is configured')
 
     expect(seen.asked).toHaveLength(0)
-    expect(seen.toasts).toEqual(['Staying on Opus 5.5 — a switch now would re-read the whole context'])
+    expect(seen.toasts).toEqual(['Staying on Opus 5.6 — a switch now would re-read the whole context'])
     expect(result).toEqual({ text: 'Find where the retry count is configured' })
   })
 
   test('exactly 180k tokens still offers a two-tier gap', async ($, on) => {
-    const seen = mountWorld(on, newWorld({ model: OPUS, replies: [verdict('haiku')], tokens: 180_000, answer: 'Stay on Opus 5.5' }))
+    const seen = mountWorld(on, newWorld({ model: OPUS, replies: [verdict('haiku')], tokens: 180_000, answer: 'Stay on Opus 5.6' }))
 
     await submit($, 'Find where the retry count is configured')
 
@@ -190,7 +190,7 @@ describe('the dialog', () => {
   })
 
   test('a context just under the line counts as small', async ($, on) => {
-    const seen = mountWorld(on, newWorld({ replies: [verdict('opus')], tokens: 19_999, answer: 'Stay on Sonnet 5.5' }))
+    const seen = mountWorld(on, newWorld({ replies: [verdict('opus')], tokens: 19_999, answer: 'Stay on Sonnet 5.6' }))
 
     await submit($, TASK)
 
@@ -212,12 +212,12 @@ describe('three votes', () => {
   })
 
   test('two votes for opus beat one for sonnet', async ($, on) => {
-    const world = newWorld({ replies: [[verdict('sonnet'), verdict('opus', 'two of three'), verdict('opus')]], answer: 'Stay on Sonnet 5.5' })
+    const world = newWorld({ replies: [[verdict('sonnet'), verdict('opus', 'two of three'), verdict('opus')]], answer: 'Stay on Sonnet 5.6' })
     const seen = mountWorld(on, world)
 
     await submit($, TASK)
 
-    expect(seen.asked.map(a => a.options)).toEqual([['Switch to Opus 5.5', 'Stay on Sonnet 5.5']])
+    expect(seen.asked.map(a => a.options)).toEqual([['Switch to Opus 5.6', 'Stay on Sonnet 5.6']])
   })
 
   test('two votes for sonnet beat one for opus: it fits', async ($, on) => {
@@ -227,11 +227,11 @@ describe('three votes', () => {
     await submit($, TASK)
 
     expect(seen.asked).toHaveLength(0)
-    expect(seen.toasts).toEqual(['Sonnet 5.5 fits this task'])
+    expect(seen.toasts).toEqual(['Sonnet 5.6 fits this task'])
   })
 
   test('one vote that fails does not spoil the others', async ($, on) => {
-    const world = newWorld({ replies: [[null, verdict('opus'), verdict('opus')]], answer: 'Stay on Sonnet 5.5' })
+    const world = newWorld({ replies: [[null, verdict('opus'), verdict('opus')]], answer: 'Stay on Sonnet 5.6' })
     const seen = mountWorld(on, world)
 
     await submit($, TASK)
@@ -240,7 +240,7 @@ describe('three votes', () => {
   })
 
   test('a lone readable vote is used', async ($, on) => {
-    const world = newWorld({ replies: [[null, 'garbage', verdict('opus')]], answer: 'Stay on Sonnet 5.5' })
+    const world = newWorld({ replies: [[null, 'garbage', verdict('opus')]], answer: 'Stay on Sonnet 5.6' })
     const seen = mountWorld(on, world)
 
     await submit($, TASK)
@@ -257,16 +257,16 @@ describe('three votes', () => {
   })
 
   test('a three-way split takes the median', async ($, on) => {
-    const world = newWorld({ model: OPUS, replies: [[verdict('haiku'), verdict('sonnet'), verdict('fable')]], answer: 'Stay on Opus 5.5' })
+    const world = newWorld({ model: OPUS, replies: [[verdict('haiku'), verdict('sonnet'), verdict('fable')]], answer: 'Stay on Opus 5.6' })
     const seen = mountWorld(on, world)
 
     await submit($, TASK)
 
-    expect(seen.asked.map(a => a.options)).toEqual([['Switch to Sonnet 5.5', 'Stay on Opus 5.5']])
+    expect(seen.asked.map(a => a.options)).toEqual([['Switch to Sonnet 5.6', 'Stay on Opus 5.6']])
   })
 
   test('a recheck votes too', async ($, on) => {
-    const world = newWorld({ replies: ['{"kind":"task","enough":false,"rule":"none","tier":"sonnet","reason":"x"}', [verdict('sonnet'), verdict('opus'), verdict('opus')]], answer: 'Stay on Sonnet 5.5', toolResults: ['PROMPT.md text'] })
+    const world = newWorld({ replies: ['{"kind":"task","enough":false,"rule":"none","tier":"sonnet","reason":"x"}', [verdict('sonnet'), verdict('opus'), verdict('opus')]], answer: 'Stay on Sonnet 5.6', toolResults: ['PROMPT.md text'] })
     const seen = mountWorld(on, world)
 
     await submit($, 'read PROMPT.md, implement')
@@ -274,7 +274,7 @@ describe('three votes', () => {
     await step($, SONNET, { index: 1, messageCount: 3 })
 
     expect(seen.classifierCalls).toBe(6)
-    expect(seen.asked.map(a => a.options)).toEqual([['Switch to Opus 5.5', 'Stay on Sonnet 5.5']])
+    expect(seen.asked.map(a => a.options)).toEqual([['Switch to Opus 5.6', 'Stay on Sonnet 5.6']])
   })
 })
 
@@ -328,7 +328,7 @@ describe('what is a prompt worth checking', () => {
 
 describe('one check at a time', () => {
   test('a prompt sent while a check is waiting on the dialog passes straight through', async ($, on) => {
-    const world = newWorld({ replies: [verdict('opus')], answer: 'Stay on Sonnet 5.5' })
+    const world = newWorld({ replies: [verdict('opus')], answer: 'Stay on Sonnet 5.6' })
     const seen = mountWorld(on, world)
     let second: unknown
 
@@ -350,11 +350,11 @@ describe('one check at a time', () => {
     await submit($, TASK)
 
     expect(seen.completes).toBe(2)
-    expect(seen.toasts).toEqual(['Sonnet 5.5 fits this task'])
+    expect(seen.toasts).toEqual(['Sonnet 5.6 fits this task'])
   })
 
   test('pending is cleared once the question is answered', async ($, on) => {
-    const seen = mountWorld(on, newWorld({ replies: [verdict('opus')], answer: 'Stay on Sonnet 5.5' }))
+    const seen = mountWorld(on, newWorld({ replies: [verdict('opus')], answer: 'Stay on Sonnet 5.6' }))
 
     await submit($, TASK)
     await settle()

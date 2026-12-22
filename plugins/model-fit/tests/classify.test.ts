@@ -175,10 +175,10 @@ describe('vote', () => {
 describe('tiers', () => {
   test('a model id or alias maps to its tier', () => {
     expect(tierOfModel('claude-haiku-5')).toBe(0)
-    expect(tierOfModel('claude-sonnet-5-5')).toBe(1)
+    expect(tierOfModel('claude-sonnet-5-6')).toBe(1)
     expect(tierOfModel('claude-sonnet-4-5-20250929[1m]')).toBe(1)
-    expect(tierOfModel('claude-opus-5-5')).toBe(2)
-    expect(tierOfModel('claude-fable-5-1')).toBe(3)
+    expect(tierOfModel('claude-opus-5-6')).toBe(2)
+    expect(tierOfModel('claude-fable-5-2')).toBe(3)
     expect(tierOfModel('fable')).toBe(3)
     expect(tierOfModel('Opus')).toBe(2)
     expect(tierOfModel('sonnet')).toBe(1)
@@ -197,9 +197,9 @@ describe('tiers', () => {
 describe('modelIdFor', () => {
   test('each alias has a full model id, from the table', () => {
     expect(modelIdFor('haiku')).toBe('claude-haiku-5-5')
-    expect(modelIdFor('sonnet')).toBe('claude-sonnet-5-5')
-    expect(modelIdFor('opus')).toBe('claude-opus-5-5')
-    expect(modelIdFor('fable')).toBe('claude-fable-5-1')
+    expect(modelIdFor('sonnet')).toBe('claude-sonnet-5-6')
+    expect(modelIdFor('opus')).toBe('claude-opus-5-6')
+    expect(modelIdFor('fable')).toBe('claude-fable-5-2')
   })
 
   test('every id sits in the tier of its alias and names a version', () => {
@@ -214,7 +214,7 @@ describe('modelIdFor', () => {
 describe('displayName', () => {
   test('a model id becomes family and version', () => {
     expect(displayName('claude-opus-5-5')).toBe('Opus 5.5')
-    expect(displayName('claude-fable-5-1')).toBe('Fable 5.1')
+    expect(displayName('claude-fable-5-2')).toBe('Fable 5.2')
     expect(displayName('claude-sonnet-5-5')).toBe('Sonnet 5.5')
     expect(displayName('claude-haiku-5')).toBe('Haiku 5')
     expect(displayName('claude-opus-4-1-20250805')).toBe('Opus 4.1')
