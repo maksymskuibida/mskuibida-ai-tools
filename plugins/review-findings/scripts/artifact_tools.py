@@ -42,6 +42,10 @@ UNREADABLE = "(this write could not be read)"
 ROW = re.compile(r"\b(gates|bundles|plans|maps|forms)/([A-Za-z0-9][A-Za-z0-9._-]*)(?![A-Za-z0-9._/-])")
 OPS = {"set": "set", "merge": "update", "update": "update", "delete": "delete"}
 CALL_WRITES, CALL_BYTES = 50, 900 * 1024  # db_write_files takes 50 files and 960 KiB of documents a call
+DOC_BYTES = 256 * 1024  # and 256 KiB a document, without its white space
+UNREAD = "cloud_unread"  # set on a db_get answer that did not hold the whole document
+TAGGED = re.compile(r"^<(untrusted-document-[0-9A-Za-z]+)>(.*?)</\1>", re.S | re.M)  # at a line's start: the summary names the tag too
+SAVED = re.compile(r"(?:file://)?(/[^\s\"'<>]+)")
 
 
 def data_dir():
@@ -101,7 +105,7 @@ def write_of(item):
     if not doc_id:  # an unknown form that still names a page's row: the write is known, its document is not
         named = ROW.search(json.dumps(item))
         return {"op": "set", "collection": named.group(1), "doc_id": named.group(2), "file_path": UNREADABLE} if named else None
-    out = {"op": OPS.get(item.get("op"), "set"), "collection": collection, "doc_id": doc_id}
+    out = {"op": OPS.get(str(item.get("op")), "set"), "collection": collection, "doc_id": doc_id}
     if out["op"] == "delete":
         return out
     data, uri = parsed(item.get("data")), str(item.get("uri") or "")
@@ -117,7 +121,7 @@ def query_of(ti):
     where = parsed(ti.get("where"))
     clauses = [{"field": k, "op": "==", "value": v} for k, v in where.items()] if isinstance(where, dict) else where
     return {"where": [[c["field"], "eq" if c.get("op") in ("==", "eq") else c.get("op"), c.get("value")]
-                      for c in clauses or [] if isinstance(c, dict) and c.get("field")]}
+                      for c in (clauses if isinstance(clauses, list) else []) if isinstance(c, dict) and c.get("field")]}
 
 
 def as_desktop_call(name, tool_input):
@@ -151,35 +155,53 @@ def is_blocks(value):
                                                           for b in value)
 
 
-def objects_in(texts):
-    """The JSON objects of a result's texts: a text that is one, or each line that is one. The database reads answer with a
-    summary, then the documents, one per line inside an <untrusted-document-...> tag, then a reminder."""
-    out = []
-    for text in texts:
-        whole = parsed(text)
-        out += [whole] if isinstance(whole, dict) else [d for d in map(parsed, text.splitlines()) if isinstance(d, dict)]
-    return out
+def objects_in(text):
+    """The JSON objects of a text: the one it is, or each line that is one. Lines end at "\\n" only: a JSON string may hold any other
+    line separator as it is."""
+    whole = parsed(text.strip())
+    return [whole] if isinstance(whole, dict) else [d for d in map(parsed, text.split("\n")) if isinstance(d, dict)]
 
 
-def result_of(response, tool="", doc_id=""):
-    """A cloud result as the document it holds. db_get: {id, exists, version, data}; db_list and db_query: {count, docs}; any other:
-    its JSON when it is one, else its text."""
+def document_in(line):
+    """A read document with its id and version around it: some answers give its fields alone."""
+    return line if isinstance(line.get("data"), dict) and ("id" in line or "version" in line) else {"data": line}
+
+
+def saved_document(text, doc_id):
+    """The document of an answer given `as_file`: the one with this id in the file the answer names, or None."""
+    for path in SAVED.findall(text):
+        try:
+            with open(unquote(path.rstrip(".,;:)")), encoding="utf-8") as f:
+                found = [d for d in objects_in(f.read()) if d.get("id") == doc_id and isinstance(d.get("data"), dict)]
+        except (OSError, ValueError):
+            continue
+        if found:
+            return found[0]
+    return None
+
+
+def result_of(response, tool="", doc_id="", part=False):
+    """A cloud result as the document it holds. db_get: {id, exists, version, data}, marked UNREAD when the document is missing, or
+    is only a part of one (`part`: the call asked for a later part); db_list and db_query: {count, docs}; any other: its JSON when
+    it is one, else its text."""
     if isinstance(response, dict) and is_blocks(response.get("content")):
-        value = result_of(response["content"], tool, doc_id)
+        value = result_of(response["content"], tool, doc_id, part)
         return {"is_error": True, "result": value} if response.get("isError") or response.get("is_error") else value
-    texts = [str(b.get("text") or "") for b in response] if is_blocks(response) else [response] if isinstance(response, str) else None
-    if texts is None:
+    blocks = is_blocks(response)
+    if not blocks and not isinstance(response, str):
         return response
-    found = objects_in(texts)
-    if tool in ("db_get", "db_list", "db_query") and found:
-        summary, docs = found[0], found[1:]
-        if tool != "db_get":
-            return {**summary, "docs": docs}
-        if docs:  # the document with its id and version around it, or its fields alone
-            doc = docs[0] if isinstance(docs[0].get("data"), dict) and ("id" in docs[0] or "version" in docs[0]) else {"data": docs[0]}
-            return {"id": doc_id, **summary, **doc}
-        return {"id": doc_id, **summary}
-    return found[0] if len(found) == 1 else "\n".join(texts)
+    text = "\n".join(str(b.get("text") or b.get("uri") or (b.get("resource") or {}).get("uri") or "") for b in response) if blocks else response
+    if tool not in ("db_get", "db_list", "db_query"):
+        found = objects_in(text)
+        return found[0] if len(found) == 1 else text
+    docs = [d for m in TAGGED.finditer(text) for d in objects_in(m.group(2))]
+    summary = next(iter(objects_in(TAGGED.sub("", text))), {})
+    if tool != "db_get":
+        return {**summary, "docs": docs}
+    doc = document_in(docs[0]) if docs else saved_document(text, doc_id)
+    if doc is None or part or summary.get("nextCursor"):
+        return {"id": doc_id, **summary, UNREAD: True}
+    return {"id": doc_id, **summary, **doc}
 
 
 # ---------------------------------------------------------------- the web address of a slug
@@ -208,7 +230,8 @@ def addresses_in(value, slug=""):
 
     def walk(item):
         if isinstance(item, dict):
-            own = [m.group(0) for v in item.values() if isinstance(v, str) for m in [ADDRESS.search(v)] if m]
+            named = [item["url"]] if isinstance(item.get("url"), str) and ADDRESS.search(item["url"]) else item.values()
+            own = [m.group(0) for v in named if isinstance(v, str) for m in [ADDRESS.search(v)] if m]
             if own and isinstance(item.get("slug"), str) and item["slug"]:
                 found[item["slug"]] = own[0]
             else:
@@ -249,7 +272,7 @@ def desktop(event):
     out, ti = dict(event), event.get("tool_input") if isinstance(event.get("tool_input"), dict) else {}
     if "tool_response" in event:
         tool, slug = cloud_tool(event["tool_name"]), str(ti.get("slug") or "")
-        out["tool_response"] = result_of(event["tool_response"], tool, split_path(ti.get("path"))[1])
+        out["tool_response"] = result_of(event["tool_response"], tool, split_path(ti.get("path"))[1], bool(ti.get("cursor")))
         if not tool.startswith("db_") and tool != "read_artifact":  # those hold a page's own text, whose links are not its address
             remember(addresses_in(out["tool_response"], slug))
     out["tool_name"], out["tool_input"] = as_desktop_call(event["tool_name"], ti)
@@ -266,10 +289,17 @@ PAGE_HEAD = ('<!DOCTYPE html>\n<html lang="en">\n<meta charset="utf-8">\n'
 def file_calls(writes):
     """The entries of a writes.json as db_write_files takes them, split where one call would be too large. The page's own row, the
     first entry, goes last, so the page never shows a row whose documents are not there yet."""
+    writes = writes.get("writes") if isinstance(writes, dict) else writes
+    if not isinstance(writes, list) or not all(isinstance(w, dict) and w.get("file_path") for w in writes):
+        raise SystemExit("artifact_tools.py: every entry needs a file_path. Send entries that hold their data with db_write.")
     calls, size = [[]], 0
     for w in writes[1:] + writes[:1]:
         path = os.path.abspath(w["file_path"])
-        weight = os.path.getsize(path)
+        with open(path, encoding="utf-8") as f:
+            weight = len(json.dumps(json.load(f), ensure_ascii=False, separators=(",", ":")).encode())
+        if weight > DOC_BYTES:
+            raise SystemExit(f"artifact_tools.py: {path} is {weight // 1024} KiB, and a cloud session can write {DOC_BYTES // 1024} KiB a "
+                             "document. Nothing was printed. Shorten the longest texts and build the page again.")
         if calls[-1] and (len(calls[-1]) == CALL_WRITES or size + weight > CALL_BYTES):
             calls.append([])
             size = 0

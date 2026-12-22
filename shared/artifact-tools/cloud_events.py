@@ -59,6 +59,8 @@ def event(desktop):
     out["tool_name"], out["tool_input"] = call("ArtifactData", desktop["tool_input"])
     if "tool_response" in out:
         value, action = out["tool_response"], desktop["tool_input"].get("action")
+        if action == "get" and isinstance(value, str) and "{" in value:
+            value = json.JSONDecoder().raw_decode(value[value.index("{"):])[0]
         if action == "get" and isinstance(value, dict):
             doc = value if isinstance(value.get("data"), dict) else {"data": value}
             out["tool_response"] = read_result([{"id": "x", "version": 3, **doc}], exists=True, version=3)

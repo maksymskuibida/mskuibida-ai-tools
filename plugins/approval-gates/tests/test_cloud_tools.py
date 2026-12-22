@@ -51,5 +51,23 @@ class TestOnlyInTheCloud(Case):
         self.assertEqual((self.state_of() or {}).get("published") or {}, {})
 
 
+class TestTheSortInTheCloud(test_findings_round.FindingsCase):
+    def read(self, gate_id, response, **ti):
+        self.post(P + "db_get", {"slug": "s", "path": f"gates/{gate_id}", **ti}, response)
+
+    def test_an_answer_without_the_whole_row_is_no_sort(self):
+        gate_id = self.open_with_page()
+        picks = {"R-02": {"pick": "accept", "note": "a\u2028b"}, "R-03": {"pick": "accept"}}
+        doc = {"id": gate_id, "version": 2, "data": {"findingPicks": picks}}
+        whole = cloud_events.read_result([doc], exists=True)
+        self.read(gate_id, whole)
+        self.assertEqual(self.state_of()["findings"]["picks"]["R-02"]["note"], "a b")
+        for response, ti in ((cloud_events.read_result([], exists=False), {}), (whole[:1], {}), (whole, {"cursor": "c"}),
+                             (cloud_events.read_result([doc], exists=True, nextCursor="c"), {})):
+            with self.subTest(response=response, ti=ti):
+                self.read(gate_id, response, **ti)
+                self.assertIsNone(self.state_of()["findings"]["picks"])
+
+
 if __name__ == "__main__":
     unittest.main()

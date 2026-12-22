@@ -1347,6 +1347,11 @@ def on_data(event, state, ti, resp):
     form = pend.get("form")
     if not form:
         return None
+    if isinstance(resp, dict) and resp.get("cloud_unread"):  # a cloud answer without the whole form says nothing about it
+        if ti.get("collection") != "forms" or ti.get("doc_id") != form["id"]:
+            return None
+        return (f"the answer did not hold the whole form {form['id']}. Read it again: check the path, and when the answer has a "
+                "nextCursor, use db_get with as_file: true.")
     text = flat(resp)
     action, listed = ti.get("action"), re.search(r'"id"\s*:\s*"' + re.escape(form["id"]) + r'"', text) is not None
     done = False

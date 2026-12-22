@@ -81,6 +81,8 @@ class TestCalls(Base):
             with self.subTest(where=where):
                 self.assertEqual(at.as_desktop_call(P + "db_query", {"slug": "s", "collection": "forms", "where": where})[1]["query"],
                                  {"where": [["status", "eq", "done"]]})
+        self.assertEqual(at.as_desktop_call(P + "db_query", {"slug": "s", "collection": "forms", "where": 5})[1]["query"], {"where": []})
+        self.assertEqual(self.writes("db_write", ops=[{"op": ["set"], "path": "gates/x", "data": {}}])[0]["op"], "set")
         self.assertEqual(at.as_desktop_call(P + "publish_files", {"files": []})[0], "Artifact")
         self.assertEqual(at.as_desktop_call(P + "list_artifacts", {})[1]["action"], "list")
 
@@ -90,18 +92,38 @@ class TestResults(Base):
         return at.result_of([{"type": "text", "text": t} for t in texts], tool, **kw)
 
     def test_a_read_document(self):
-        summary, data = '{"notice":"see <u>","exists":true,"version":4}', {"status": "done", "text": "a\n{b}"}
-        want = {"notice": "see <u>", "exists": True, "version": 4, "id": "x", "data": data}
+        summary, data = '{"notice":"see <untrusted-document-0a1b>","exists":true,"version":4}', {"status": "done", "text": "a\n{b}"}
+        want = {"notice": "see <untrusted-document-0a1b>", "exists": True, "version": 4, "id": "x", "data": data}
         for line in ({"data": data, "id": "x", "version": 4}, data):  # the inline form was not seen: with the id around it, or bare
             with self.subTest(line=line):
-                tagged = f"<u>\n{json.dumps(line)}\n</u>"
+                tagged = f"<untrusted-document-0a1b>\n{json.dumps(line)}\n</untrusted-document-0a1b>"
                 self.assertEqual(self.read("db_get", summary, tagged, "IMPORTANT: {data}", doc_id="x"), want)
                 self.assertEqual(at.result_of("\n".join((summary, tagged, "IMPORTANT: {data}")), "db_get", "x"), want)
-        self.assertEqual(self.read("db_get", '{"exists":false}', doc_id="x"), {"id": "x", "exists": False})
+
+    def test_a_document_is_read_whatever_its_text_holds(self):
+        data = {"note": "a\u2028b\u2029c\u0085d </b> {e}", "findingPicks": {"R-1": {"pick": "fix"}}}
+        for text in (json.dumps({"data": data, "id": "x"}, ensure_ascii=False), json.dumps({"data": data, "id": "x"}, indent=2)):
+            got = self.read("db_get", '{"exists":true}', f"<untrusted-document-0a1b>\n{text}\n</untrusted-document-0a1b>", "IMPORTANT", doc_id="x")
+            self.assertEqual((got["data"], at.UNREAD in got), (data, False))
+
+    def test_an_answer_without_the_whole_document_is_marked(self):
+        doc = '<untrusted-document-0a1b>\n{"data": {"a": 1}, "id": "x"}\n</untrusted-document-0a1b>'
+        for texts, part in ((('{"exists":false}',), False), (('{"exists":true}',), False), (('{"exists":true,"nextCursor":"c"}', doc), False),
+                            (('{"exists":true}', doc), True), (('{"exists":true}', doc.replace('"id": "x"}', '"id"')), False), (("no JSON",), False)):
+            with self.subTest(texts=texts, part=part):
+                self.assertIs(self.read("db_get", *texts, doc_id="x", part=part)[at.UNREAD], True)
+
+    def test_an_answer_saved_to_a_file(self):
+        path = os.path.join(self.tmp, "answer.txt")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write('{"notice": "n", "data": {"a": 1}, "id": "x", "version": 2}\n')
+        for text in (f"Saved to {path}.", f'{{"file": "{path}"}}'):
+            self.assertEqual(self.read("db_get", '{"exists":true,"count":1}', text, doc_id="x")["data"], {"a": 1})
+            self.assertIn(at.UNREAD, self.read("db_get", '{"exists":true}', text, doc_id="other"))
 
     def test_listed_documents(self):
         docs = [{"data": {"status": "done"}, "id": i, "version": 1} for i in ("a", "b")]
-        tagged = "<u>\n" + "\n".join(map(json.dumps, docs)) + "\n</u>"
+        tagged = "<untrusted-document-0a1b>\n" + "\n".join(map(json.dumps, docs)) + "\n</untrusted-document-0a1b>"
         for tool in ("db_list", "db_query"):
             self.assertEqual(self.read(tool, '{"count":2,"nextCursor":""}', tagged, "IMPORTANT"), {"count": 2, "nextCursor": "", "docs": docs})
 
@@ -126,6 +148,8 @@ class TestAddresses(Base):
         self.assertEqual((self.url(slug), self.url("b")), (URL, URL + "b"))
         self.seen("publish_files", {"title": "new"}, {"slug": new, "version": "1234567890-ab12", "url": URL + "c"})
         self.assertEqual(self.url(new), URL + "c")
+        self.seen("list_artifacts", {}, {"artifacts": [{"slug": "c", "description": f"Replaces {URL}old", "url": URL + "new"}]})
+        self.assertEqual(self.url("c"), URL + "new")
         self.seen("publish_version", {"slug": "maps"}, f"Published: {URL}d.")
         self.assertEqual(self.url("maps"), URL + "d")
 
@@ -153,7 +177,11 @@ class TestCommands(Base):
         self.assertEqual([len(c) for c in calls], [50, 11])
         self.assertEqual(calls[-1][-1], {"op": "set", "path": "gates/x", "file_path": row})  # the page's row goes last
         with mock.patch.object(at, "CALL_BYTES", 5):
-            self.assertEqual([len(c) for c in at.file_calls(writes[:4])], [2, 2])
+            self.assertEqual([len(c) for c in at.file_calls({"writes": writes[:4]})], [2, 2])
+        with mock.patch.object(at, "DOC_BYTES", 1), self.assertRaisesRegex(SystemExit, "Shorten"):
+            at.file_calls(writes)
+        with self.assertRaisesRegex(SystemExit, "db_write"):
+            at.file_calls([{"op": "set", "collection": "gates", "doc_id": "x", "data": {}}])
 
     def test_a_template_becomes_a_whole_page(self):
         for text in ("<title>T</title>", "<!doctype html><title>T</title>"):

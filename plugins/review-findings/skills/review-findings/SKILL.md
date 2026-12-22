@@ -155,9 +155,9 @@ this skill stays the same with these in their place:
 | `Artifact` `action: "list"` | `list_artifacts` (`query`: the page's title). Note the page's `slug` (a UUID) and its `url` |
 | `Artifact` publish of a page file | `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/artifact_tools.py" page <the .html file> --out <folder>`, then `publish_files` with `files: [{as: "index.html", path: <the path it printed>}]`, `title` and `icon`, then `declare_capabilities` with the `slug` and `version` it returned (`base_version`) and the same `capabilities` |
 | `Artifact` publish of a page that exists | the same `page` command, then `publish_files` with its `slug`, and `base_version` from `get_artifact`; add `shared_live` when its `read` is not `owner` |
-| `ArtifactData` `batch` of a `writes.json` | `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/artifact_tools.py" files <writes.json>` prints one line per call; send each line as the `files` of one `db_write_files`, in order |
+| `ArtifactData` `batch` of a `writes.json` | `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/artifact_tools.py" files <writes.json>` prints one line per call; send each line as the `files` of one `db_write_files`, in order. A row over 256 KiB is refused there: shorten it |
 | `ArtifactData` `batch` of rows you hold | one `db_write`: `ops: [{op, path, data}]`, at most 50 |
-| `ArtifactData` `get`, `list`, `query` | `db_get`, `db_list`, `db_query`, without `as_file`: the hooks read the answer from the result |
+| `ArtifactData` `get`, `list`, `query` | `db_get`, `db_list`, `db_query`. A `db_get` answer with a `nextCursor` holds only a part of the row: read it again with `as_file: true`, not part by part, so the hooks see all of it |
 | `ArtifactData` `update` | `db_write` with `op: "merge"` |
 | `if_version` | `ifVersion` in each op or file. **Every write to a row that exists needs it**, a delete too: read the row first |
 
