@@ -5,15 +5,15 @@ it, in both directions. When it does not, you get a small dialog **before anythi
 
 ```
 Model fit
-Switch to Opus 5.5 for this task?
+Switch to Opus 5.6 for this task?
 
-  Switch to Opus 5.5    concurrent writes with a crash-safety requirement
-  Stay on Sonnet 5.5    Run it on Sonnet 5.5 as selected.
+  Switch to Opus 5.6    concurrent writes with a crash-safety requirement
+  Stay on Sonnet 5.6    Run it on Sonnet 5.6 as selected.
 ```
 
 - **Too hard** for the current model: it offers the tier up.
 - **Too easy** (a strong model grinding through mechanical work): it offers the tier down.
-- **It fits**: a one-line toast (`Sonnet 5.5 fits this task`) and your prompt goes on untouched.
+- **It fits**: a one-line toast (`Sonnet 5.6 fits this task`) and your prompt goes on untouched.
 
 Conversation and quick questions are not tasks; the check waits for the first real one and then
 never repeats in that session, even if the work changes.
@@ -40,17 +40,22 @@ and the majority wins (about $0.0006 a check), so a single odd answer cannot dec
 `highestModel` (a setting of the plugin, in `/config`) is the strongest model model-fit may suggest:
 `auto` (default), `fable`, `opus`, `sonnet` or `haiku`. The plugin checks what it can before it
 suggests a model: your cap, your `availableModels` setting, and in `auto` a probe once a day per
-model. It cannot tell every failure apart, so it is a best effort and not a guarantee that a
+model. The same probe is how the plugin learns which model id each alias means right now (see
+[Which id a tier means](#which-id-a-tier-means)). It cannot tell every failure apart, so it is a best effort and not a guarantee that a
 suggested model works on your plan. The allowed tiers are those at or below the cap, narrowed by:
 
 1. **Your `availableModels` setting**, read the way Claude Code reads it. When it is a non-empty
    list, a tier is allowed only if some entry is its alias (`opus`), is the model's id or a
-   prefix of it up to a dash (`claude-opus-5` admits `claude-opus-5-5`), or is its display name
-   (`Opus 5.5`). An entry for another version (`claude-opus-4-1`) does not admit `claude-opus-5-5`.
-   Haiku obeys the list like the other tiers.
+   prefix of it up to a dash (`claude-opus-5` admits `claude-opus-5-6`), or is its display name
+   (`Opus 5.6`). An entry for another version (`claude-opus-4-1`) does not admit `claude-opus-5-6`.
+   The id judged is the live one (below), which is known only once the model has been asked: a
+   list that never names the tier's family (no alias, no id or name of it) rules the tier out
+   without any call, and any other list is judged after the call. Haiku obeys the list like the
+   other tiers.
 2. **In `auto` only, a probe**, for the one tier about to be suggested, when its answer is not
-   remembered. The plugin sends that model a short question (16 tokens, low effort) and reads the
-   reply by what it says about the model:
+   remembered. The plugin sends that model a short question (16 tokens, low effort), asking with
+   the alias (`opus`), or with the override's id when one is set, and reads the reply by what it says
+   about the model:
    - **Available, remembered 24 hours:** it answered, or replied with no text.
    - **Not available, remembered 1 hour:** the error kind is `model_not_found` (any status), or the
      status is 403 and the kind is not billing, authentication, rate limit or overload, or Claude
@@ -59,15 +64,33 @@ suggested model works on your plan. The allowed tiers are those at or below the 
      error, 401, 402, 413, 429, a 5xx, no status at all, a timeout, or a refusal to send that is
      not an allowlist block say nothing sure about the model, so the plugin lets the model through
      and asks again next time.
-   The answer is kept per model id in the plugin's store (Claude Code exposes no account to key it
-   by, so a different login on the same machine shares it until it expires). With a cap set to
-   anything but `auto` there is no probe: the cap and the allowlist decide. Haiku is never probed.
-   Set a cap if your plan lacks a model.
+   The answer is kept per alias (or per override id) in the plugin's store, with the id Claude Code
+   resolved the alias to (Claude Code exposes no account to key it by, so a different login on the
+   same machine shares it until it expires). Remembered answers from versions before 3.1.0, which
+   were keyed by model id and carried no id, are ignored. With a cap set to anything but `auto` the
+   probe is not an availability check: the tier about to be offered is still asked once (and
+   remembered) for its id, but a refusal there does not hide it; the cap and the allowlist decide.
+   Haiku is never probed: its id comes from the classifier's own reply. Set a cap if your plan lacks
+   a model.
+
+### Which id a tier means
+
+The dialog, the toasts and the routed request all name one id per tier, taken in this order:
+
+1. The `ANTHROPIC_DEFAULT_HAIKU_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL` or
+   `ANTHROPIC_DEFAULT_FABLE_MODEL` variable, when set.
+2. The id Claude Code itself resolved the alias to: the probe's reply carries it (`model`), so one call
+   gives both the availability and the id, and `/model opus`, which the Switch runs, resolves the same
+   way, so the window names what you actually get. A returned id that is missing, or of another family
+   than the tier, is not used; a `[1m]` suffix is cut. A call that fails for a transient reason does not
+   replace an id already known.
+3. Only as a last resort, the table `MODEL_IDS` in `hooks/classify.ts`. It is a fallback, not the source:
+   nothing needs bumping when a new model ships.
 
 **The fallback.** If the tier the classifier wants is not allowed, the plugin offers the nearest
-allowed tier between your current model and that one, and the window says why: `Fable 5.1 would fit
-best but isn't available; Opus 5.5 is the closest`, in place of the classifier's reason. If there is
-none, you get `Opus 5.5 is the best available model for this task` instead of "fits". So a Fable
+allowed tier between your current model and that one, and the window says why: `Fable 5.2 would fit
+best but isn't available; Opus 5.6 is the closest`, in place of the classifier's reason. If there is
+none, you get `Opus 5.6 is the best available model for this task` instead of "fits". So a Fable
 verdict on a plan without Fable offers Opus from Sonnet and shows that line on Opus, and an
 unavailable model never turns into a downgrade the classifier did not ask for. The window names the
 model it actually offers.
@@ -76,7 +99,7 @@ The dialog is Claude Code's own question dialog, raised by the plugin itself wit
 between, so it appears in the window between pressing Enter and the task starting. The Switch
 option shows the classifier's one-line reason (or a plain default when it gave none); if the
 context is large it also says what the switch re-reads. The options are named with the model they
-mean, for example `Switch to Opus 5.5` and `Stay on Sonnet 5.5`.
+mean, for example `Switch to Opus 5.6` and `Stay on Sonnet 5.6`.
 
 **Esc, or dismissing the dialog, is Stay, and your prompt still runs** on the current model. So is
 typing your own text under "Other".
@@ -100,7 +123,7 @@ It depends on whether the session has a terminal, because who owns the model dif
 its model, so the mod hands the switch to the picker. Switch holds your prompt:
 
 1. The prompt does not run. Your text is put back in the prompt box, and a message says
-   `Pick Opus 5.5 in the model picker, then press Enter — your prompt is back in the box`. If the
+   `Pick Opus 5.6 in the model picker, then press Enter — your prompt is back in the box`. If the
    box cannot take the text, the message says `… then send your prompt again`.
 2. Pick the model in the picker and send the prompt. The session is already marked checked, so the
    resent prompt goes straight through on whatever model the picker now shows.
@@ -135,7 +158,7 @@ again as the turn goes on:
   same window if it does not. In a terminal, Switch routes the rest of that turn to the new model
   (starting with the step that is about to be sent) and runs `/model` when the turn ends.
 - In the desktop app (no terminal) a mid-turn Switch **stops the turn**, puts `continue` in the
-  prompt box and says `Pick Opus 5.5 in the model picker, then press Enter to continue`. If you
+  prompt box and says `Pick Opus 5.6 in the model picker, then press Enter to continue`. If you
   have already typed something in the box it is left alone and the message says `… then send
   "continue"`. Pick the model and send; the session is already checked, so it just goes through.
 
@@ -194,10 +217,9 @@ Answer `y` to add the marketplace, then pick a scope.
   app's model, so you pick it in the picker and resend. If you pick nothing and resend, the prompt
   runs on the current model: the session is already checked and will not ask again.
 - **The routed turn uses a full model id, not an alias.** The engine does not resolve an alias in a
-  per-request rewrite, so the id comes from the `ANTHROPIC_DEFAULT_HAIKU_MODEL`,
-  `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL` or `ANTHROPIC_DEFAULT_FABLE_MODEL` variable when set, else from
-  the table in `hooks/classify.ts`. That table needs bumping when new model versions ship, and a
-  strict `availableModels` allowlist could refuse the id. (`/model` at the end of the turn takes
+  per-request rewrite, so the id is resolved as described in [Which id a tier means](#which-id-a-tier-means):
+  the `ANTHROPIC_DEFAULT_*_MODEL` variable, else the live id from Claude Code, else the fallback table in
+  `hooks/classify.ts`. A strict `availableModels` allowlist could still refuse the id. (`/model` at the end of the turn takes
   the alias and resolves it itself.)
 - **"Other" counts as Stay.** Free text typed under the dialog's "Other" is not a Switch.
 - **One check, then trust.** If the session later shifts to very different work, nothing re-checks

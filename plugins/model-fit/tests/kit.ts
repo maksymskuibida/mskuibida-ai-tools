@@ -22,6 +22,11 @@ export type World = {
    * an answer, an HTTP status, a timeout, or a refusal by the engine. Unlisted models answer.
    */
   probes?: Record<string, ProbeOutcome>
+  /**
+   * The `model` a probe's result carries, by what it asked for (an alias or an id): an id, or null
+   * for a result with none. Unlisted: the alias resolves to its current id; a full id to itself.
+   */
+  live?: Record<string, string | null>
   /** Reading the clock fails. */
   clockThrows?: boolean
   /** Reading the settings fails. */
@@ -58,9 +63,9 @@ export type World = {
 
 /** Calls per classification. */
 export const VOTES = 3
-export const SONNET = 'claude-sonnet-5-5'
-export const OPUS = 'claude-opus-5-5'
-export const FABLE = 'claude-fable-5-1'
+export const SONNET = 'claude-sonnet-5-6'
+export const OPUS = 'claude-opus-5-6'
+export const FABLE = 'claude-fable-5-2'
 export const HAIKU = 'claude-haiku-5-5'
 
 const RESOLVED: Record<string, string> = { haiku: HAIKU, sonnet: SONNET, opus: OPUS, fable: FABLE }
@@ -176,6 +181,10 @@ export function mountWorld(on: On, world: World) {
   on('model.complete', async (_, e) => {
     const usage = { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
 
+    // The id the engine resolves what was asked for to, as the result's `model` says it.
+    const resolved = world.live !== undefined && e.model in world.live ? world.live[e.model] : (RESOLVED[e.model] ?? e.model)
+    const named = resolved === null || resolved === undefined ? {} : { model: resolved }
+
     // Anything but the classifier (which asks for `haiku`) is an availability probe.
     if (e.model !== 'haiku') {
       seen.probes.push(e.model)
@@ -185,12 +194,12 @@ export function mountWorld(on: On, world: World) {
         ...(e.effort === undefined ? {} : { effort: e.effort }),
         status: lastStatus,
       })
-      const outcome = world.probes?.[e.model] ?? 'ok'
+      const outcome = world.probes?.[e.model] ?? (typeof resolved === 'string' ? world.probes?.[resolved] : undefined) ?? 'ok'
 
       if (outcome === 'blocked') return { deny: 'model is not allowed by the availableModels setting' }
       if (outcome === 'reject') return { deny: 'maxTokens is out of range' }
-      if (outcome === 'aborted') return { value: { isAnswered: false as const, reason: 'aborted' as const, usage } }
-      if (outcome === 'empty') return { value: { isAnswered: false as const, reason: 'empty-reply' as const, usage } }
+      if (outcome === 'aborted') return { value: { isAnswered: false as const, reason: 'aborted' as const, usage, ...named } }
+      if (outcome === 'empty') return { value: { isAnswered: false as const, reason: 'empty-reply' as const, usage, ...named } }
       if (typeof outcome === 'object') {
         return {
           value: {
@@ -200,11 +209,12 @@ export function mountWorld(on: On, world: World) {
             // The kit's error kinds are plain strings; the engine's type names the real ones.
             error: outcome.error as 'unknown',
             usage,
+            ...named,
           },
         }
       }
 
-      return { value: { isAnswered: true as const, text: 'ok', usage } }
+      return { value: { isAnswered: true as const, text: 'ok', usage, ...named } }
     }
 
     // A classification is three calls at once: call n belongs to classification floor(n / 3), and
@@ -227,7 +237,10 @@ export function mountWorld(on: On, world: World) {
     const reply = Array.isArray(entry) ? (entry[call % VOTES] ?? null) : entry
 
     return {
-      value: reply === null ? { isAnswered: false as const, reason: 'api-error' as const, status: 500, error: 'server_error' as const, usage } : { isAnswered: true as const, text: reply, usage },
+      value:
+        reply === null
+          ? { isAnswered: false as const, reason: 'api-error' as const, status: 500, error: 'server_error' as const, usage, ...named }
+          : { isAnswered: true as const, text: reply, usage, ...named },
     }
   })
   on('ui.status', (_, e) => {

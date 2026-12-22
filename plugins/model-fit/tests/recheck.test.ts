@@ -9,13 +9,13 @@ const PROMPT_MD =
   '`accounts.py` is the account store for an API that runs as several worker processes behind a load balancer. ' +
   'All workers open the same SQLite file. Production shows three problems: customers overdraw, transfers lose ' +
   'money when something fails between the debit and the credit, and client retries move money twice.'
-const PICKER_ENTER = 'Pick Opus 5.5 in the model picker, then press Enter to continue'
+const PICKER_ENTER = 'Pick Opus 5.6 in the model picker, then press Enter to continue'
 
 type Setup = Partial<World>
 
 /** The prompt was vague: the classifier is not sure, nothing is shown, the session is not checked. */
 async function vagueThen($: Engine, on: Parameters<typeof mountWorld>[0], rest: (string | null)[], setup: Setup = {}) {
-  const world = newWorld({ replies: [unsure(), ...rest], answer: 'Switch to Opus 5.5', ...setup })
+  const world = newWorld({ replies: [unsure(), ...rest], answer: 'Switch to Opus 5.6', ...setup })
   const seen = mountWorld(on, world)
   const result = await submit($, VAGUE)
 
@@ -203,7 +203,7 @@ describe('the recheck', () => {
     await step($, SONNET, readFile(world, undefined, 'turn-2'))
 
     expect(seen.completes).toBe(3)
-    expect(seen.toasts).toEqual(['Sonnet 5.5 fits this task'])
+    expect(seen.toasts).toEqual(['Sonnet 5.6 fits this task'])
   })
 
   test('it expires after two turns with no recheck fired; the next prompt is judged afresh', async ($, on) => {
@@ -328,7 +328,7 @@ describe('the recheck', () => {
     await step($, SONNET, readFile(world))
     await step($, SONNET, readFile(world))
 
-    expect(seen.toasts).toEqual(['Sonnet 5.5 fits this task'])
+    expect(seen.toasts).toEqual(['Sonnet 5.6 fits this task'])
     expect(seen.asked).toHaveLength(0)
     expect(seen.completes).toBe(2)
 
@@ -343,7 +343,7 @@ describe('the recheck', () => {
     await step($, SONNET, afterRead(3))
 
     expect(seen.asked).toHaveLength(0)
-    expect(seen.toasts).toEqual(['Staying on Sonnet 5.5 — a switch now would re-read the whole context'])
+    expect(seen.toasts).toEqual(['Staying on Sonnet 5.6 — a switch now would re-read the whole context'])
   })
 
   test('the cost rule applies at recheck time: past 180k tokens nothing is offered', async ($, on) => {
@@ -353,7 +353,7 @@ describe('the recheck', () => {
     await step($, OPUS, afterRead(3))
 
     expect(seen.asked).toHaveLength(0)
-    expect(seen.toasts).toEqual(['Staying on Opus 5.5 — a switch now would re-read the whole context'])
+    expect(seen.toasts).toEqual(['Staying on Opus 5.6 — a switch now would re-read the whole context'])
   })
 
   test('a model that is not an Anthropic id ends the recheck silently', async ($, on) => {
@@ -427,17 +427,17 @@ describe('what the classifier is shown on a recheck', () => {
 
 describe('a mismatch found at recheck time', () => {
   test('the window is shown before the step goes on, with the same labels', async ($, on) => {
-    const { seen } = await vagueThen($, on, [verdict('opus', 'concurrency and crash safety')], { toolResults: [PROMPT_MD], answer: 'Stay on Sonnet 5.5' })
+    const { seen } = await vagueThen($, on, [verdict('opus', 'concurrency and crash safety')], { toolResults: [PROMPT_MD], answer: 'Stay on Sonnet 5.6' })
 
     await step($, SONNET, { index: 0, messageCount: 1 })
     await step($, SONNET, afterRead(3))
 
-    expect(seen.asked).toEqual([{ question: 'Switch to Opus 5.5 for this task?', header: 'Model fit', options: ['Switch to Opus 5.5', 'Stay on Sonnet 5.5'] }])
+    expect(seen.asked).toEqual([{ question: 'Switch to Opus 5.6 for this task?', header: 'Model fit', options: ['Switch to Opus 5.6', 'Stay on Sonnet 5.6'] }])
     expect(seen.order).toEqual(['step', 'ask', 'step'])
   })
 
   test('Stay: the step is sent as it was, and nothing is routed later', async ($, on) => {
-    const { world, seen } = await vagueThen($, on, [verdict('opus')], { answer: 'Stay on Sonnet 5.5' })
+    const { world, seen } = await vagueThen($, on, [verdict('opus')], { answer: 'Stay on Sonnet 5.6' })
 
     await step($, SONNET, { index: 0, messageCount: 1 })
     await step($, SONNET, readFile(world))
@@ -478,7 +478,7 @@ describe('a mismatch found at recheck time', () => {
 
     expect(seen.steps.map(s => s.model)).toEqual([SONNET, OPUS, OPUS, OPUS, SONNET, OPUS])
     expect(seen.completes).toBe(2)
-    expect(seen.toasts).toEqual(['This task runs on Opus 5.5'])
+    expect(seen.toasts).toEqual(['This task runs on Opus 5.6'])
     expect(seen.commands).toEqual([{ command: 'model', args: 'opus' }])
     expect(world.model).toBe(OPUS)
   })
@@ -519,7 +519,7 @@ describe('a mismatch found at recheck time', () => {
 
     expect(seen.aborts).toEqual(['turn-1'])
     expect(seen.fills).toHaveLength(0)
-    expect(seen.toasts).toEqual(['Pick Opus 5.5 in the model picker, then send "continue"'])
+    expect(seen.toasts).toEqual(['Pick Opus 5.6 in the model picker, then send "continue"'])
   })
 
   test('on the desktop, a fill that throws changes nothing: the turn is stopped, the resend toast shown', async ($, on) => {
@@ -530,12 +530,12 @@ describe('a mismatch found at recheck time', () => {
     await step($, SONNET, afterRead(5))
 
     expect(seen.aborts).toEqual(['turn-1'])
-    expect(seen.toasts).toEqual(['Pick Opus 5.5 in the model picker, then send "continue"'])
+    expect(seen.toasts).toEqual(['Pick Opus 5.6 in the model picker, then send "continue"'])
     expect(seen.steps.map(s => s.model)).toEqual([SONNET, SONNET])
   })
 
   test('on the desktop, the turn is stopped by the id turn.start handed over', async ($, on) => {
-    const world = newWorld({ replies: [unsure(), verdict('opus')], answer: 'Switch to Opus 5.5', surfaces: ['desktop'], toolResults: [PROMPT_MD], runningTurn: 'run-A' })
+    const world = newWorld({ replies: [unsure(), verdict('opus')], answer: 'Switch to Opus 5.6', surfaces: ['desktop'], toolResults: [PROMPT_MD], runningTurn: 'run-A' })
     const seen = mountWorld(on, world)
 
     await startTurn($, 'run-A')
@@ -564,7 +564,7 @@ describe('a mismatch found at recheck time', () => {
     await step($, SONNET, afterRead(3))
 
     expect(seen.steps.map(s => s.model)).toEqual([SONNET, SONNET])
-    expect(seen.toasts).toEqual(['Pick Opus 5.5 in the model picker to keep it for the session'])
+    expect(seen.toasts).toEqual(['Pick Opus 5.6 in the model picker to keep it for the session'])
   })
 
   test('on the desktop, a box that will not take "continue" says to send it', async ($, on) => {
@@ -574,7 +574,7 @@ describe('a mismatch found at recheck time', () => {
     await step($, SONNET, afterRead(3))
 
     expect(seen.aborts).toEqual(['turn-1'])
-    expect(seen.toasts).toEqual(['Pick Opus 5.5 in the model picker, then send "continue"'])
+    expect(seen.toasts).toEqual(['Pick Opus 5.6 in the model picker, then send "continue"'])
   })
 
   test('on the desktop, a turn that cannot be stopped goes on and the picker is pointed at', async ($, on) => {
@@ -585,7 +585,7 @@ describe('a mismatch found at recheck time', () => {
 
     expect(seen.fills).toHaveLength(0)
     expect(seen.steps.map(s => s.model)).toEqual([SONNET, SONNET])
-    expect(seen.toasts).toEqual(['Pick Opus 5.5 in the model picker to keep it for the session'])
+    expect(seen.toasts).toEqual(['Pick Opus 5.6 in the model picker to keep it for the session'])
   })
 
   test('on the desktop, the person continues on the model they picked: no new window', async ($, on) => {
@@ -622,7 +622,7 @@ describe('the live miss: "read PROMPT.md, implement"', () => {
       const world = newWorld({
         surfaces: [...surfaces],
         replies: [unsure('sonnet'), verdict('opus', 'concurrency, atomicity and crash safety')],
-        answer: 'Switch to Opus 5.5',
+        answer: 'Switch to Opus 5.6',
       })
       const seen = mountWorld(on, world)
 
@@ -636,7 +636,7 @@ describe('the live miss: "read PROMPT.md, implement"', () => {
 
       expect(seen.classifierPrompts[1]).toContain('<request>\nread PROMPT.md, implement\n</request>')
       expect(seen.classifierPrompts[1]).toContain('customers overdraw')
-      expect(seen.asked[0]?.question).toBe('Switch to Opus 5.5 for this task?')
+      expect(seen.asked[0]?.question).toBe('Switch to Opus 5.6 for this task?')
 
       if (surfaces[0] === 'terminal') {
         expect(seen.steps.map(s => s.model)).toEqual([SONNET, OPUS])

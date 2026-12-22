@@ -1,7 +1,7 @@
 {
   "name": "model-fit",
   "displayName": "Model Fit",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "description": "Before the first real task of a session, a quick Haiku check asks whether the session model fits it, on four tiers: Haiku, Sonnet, Opus, Fable. On a mismatch you get a Switch or Stay dialog before anything runs. It respects your cap and your availableModels setting and, in auto, probes each model once a day; a transient error counts as available.",
   "author": { "name": "Maksym Skuibida" },
   "types": "./types/index.d.ts",
