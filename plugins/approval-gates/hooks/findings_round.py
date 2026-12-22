@@ -520,6 +520,10 @@ def on_read(state, state_dir, project, doc_id, response):
     rnd = state.get("findings")
     if not rnd or rnd.get("page") != doc_id:
         return None
+    if isinstance(response, dict) and response.get("cloud_unread"):  # a cloud answer without the whole row is no sort
+        rnd["picks"] = None
+        return (f"the answer did not hold the whole row gates/{doc_id}, so the developer's sort is not known. Read it again: check "
+                "the path, and when the answer has a nextCursor, use db_get with as_file: true.")
     picks = F.picks_in(sort_in(response))
     rnd["picks"] = picks
     remember(state_dir, project, rnd, picks)

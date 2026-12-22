@@ -35,6 +35,28 @@ opened while its file still has empty `[Answer]:` tags; recording the preference
 hand. `/question-forms:release` clears the guard for the session. A turn the hook has held three times is let through
 with a note.
 
+## In a Claude cloud session
+
+A cloud session has no `Artifact` or `ArtifactData` tool. It has the tools of the `mcp__claude-artifacts__` server, and everything in
+this skill stays the same with these in their place:
+
+| Here it says | In a cloud session |
+|---|---|
+| `Artifact` `action: "list"` | `list_artifacts` (`query`: the page's title). Note the page's `slug` (a UUID) and its `url` |
+| `Artifact` publish of a page file | `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/artifact_tools.py" page <the .html file> --out <folder>`, then `publish_files` with `files: [{as: "index.html", path: <the path it printed>}]`, `title` and `icon`, then `declare_capabilities` with the `slug` and `version` it returned (`base_version`) and the same `capabilities` |
+| `Artifact` publish of a page that exists | the same `page` command, then `publish_files` with its `slug`, and `base_version` from `get_artifact`; add `shared_live` when its `read` is not `owner` |
+| `ArtifactData` `batch` of a `writes.json` | `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/artifact_tools.py" files <writes.json>` prints one line per call; send each line as the `files` of one `db_write_files`, in order. A row over 256 KiB is refused there: shorten it |
+| `ArtifactData` `batch` of rows you hold | one `db_write`: `ops: [{op, path, data}]`, at most 50 |
+| `ArtifactData` `get`, `list`, `query` | `db_get`, `db_list`, `db_query`. A `db_get` answer with a `nextCursor` holds only a part of the row: read it again with `as_file: true`, not part by part, so the hooks see all of it |
+| `ArtifactData` `update` | `db_write` with `op: "merge"` |
+| `if_version` | `ifVersion` in each op or file. **Every write to a row that exists needs it**, a delete too: read the row first |
+
+A row is named by its path, `<collection>/<doc_id>` (`forms/<id>`, and `forms/<id>/questions/<qid>` for a question), and the page by its `slug` instead of its `url`.
+**`<artifact url>` is the `url`** that `list_artifacts` and a publish give. The slug is not in it, and is not a link the
+developer can open. Look for a page with the title first: one published from a computer is reused here. Give the scripts an `--out` folder
+inside the working directory (the tools may refuse a file under `/tmp`), and keep it out of git with a line in `.git/info/exclude`. The
+hooks read both sets of tools.
+
 ## 1. The artifact (once per developer)
 
 `Artifact` → `action: "list"` → the artifact titled **AI-DLC question forms**. If the

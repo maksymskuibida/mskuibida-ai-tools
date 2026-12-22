@@ -79,6 +79,9 @@ except ImportError:  # no advisory locks: the unique temp file below still keeps
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.realpath(os.path.join(HERE, "..", "scripts"))
+sys.path.insert(0, SCRIPTS)
+import artifact_tools  # noqa: E402  (a cloud session's artifact tools, read as the desktop ones)
+
 EDIT_TOOLS = {"Edit", "MultiEdit", "Write", "NotebookEdit"}
 GATE_LABELS = {"approve", "approve plan", "accept as-is"}
 # `#12` names a pull request; the `#261006-demo-…` of a form link and a URL's `#fragment` do not.
@@ -335,6 +338,9 @@ def writes_of(tool_input):
                 for w in tool_input.get("writes") or [] if isinstance(w, dict)]
     if action in ("set", "update", "delete"):
         return [(action, tool_input.get("collection", ""), tool_input.get("doc_id", ""), payload(tool_input), url)]
+    if action == "str_replace" and tool_input.get("cloud"):  # a cloud session's db_str_replace
+        return [(action, tool_input.get("collection", ""), tool_input.get("doc_id", ""),
+                 {str(tool_input.get("field", "")): tool_input.get("new_str", "")}, url)]
     return []
 
 
@@ -345,11 +351,11 @@ def bash_output(resp):
 
 
 def say(event_name, text):
-    print(json.dumps({"hookSpecificOutput": {"hookEventName": event_name, "additionalContext": "review-findings: " + text}}))
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": event_name, "additionalContext": artifact_tools.for_cloud("review-findings: " + text)}}))
 
 
 def refuse(why):
-    print(why + "\n" + RELEASE, file=sys.stderr)
+    print(artifact_tools.for_cloud(why + "\n" + RELEASE), file=sys.stderr)
     return 2
 
 
@@ -702,7 +708,7 @@ def same_stage(pend, stage, unit):
 
 def form_link(pend):
     form = pend.get("form") or {}
-    return f"{form['url'].rstrip('/')}#{form['id']}" if form.get("url") else form.get("id", "")
+    return f"{form['url'].rstrip('/')}#{form['id']}" if form.get("url") else "<artifact url>#" + form.get("id", "")
 
 
 def form_wait(pend):
@@ -1341,6 +1347,11 @@ def on_data(event, state, ti, resp):
     form = pend.get("form")
     if not form:
         return None
+    if isinstance(resp, dict) and resp.get("cloud_unread"):  # a cloud answer without the whole form says nothing about it
+        if ti.get("collection") != "forms" or ti.get("doc_id") != form["id"]:
+            return None
+        return (f"the answer did not hold the whole form {form['id']}. Read it again: check the path, and when the answer has a "
+                "nextCursor, use db_get with as_file: true.")
     text = flat(resp)
     action, listed = ti.get("action"), re.search(r'"id"\s*:\s*"' + re.escape(form["id"]) + r'"', text) is not None
     done = False
@@ -1472,6 +1483,7 @@ def main():
         return 0
     if not isinstance(event, dict):
         return 0
+    event = artifact_tools.desktop(event)
     name = event.get("hook_event_name")
     try:
         if name != "UserPromptSubmit" and steps_aside(event):

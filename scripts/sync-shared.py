@@ -8,6 +8,7 @@ shared/, and this script writes it into every plugin that carries it:
   shared/aidlc-ids/aidlc-ids.js     -> every page (plugins/**/*.html) between /* aidlc-ids.js:begin */ and :end */
   shared/aidlc-ids/aidlc-ids.css    -> the same pages, between /* aidlc-ids.css:begin */ and :end */
   shared/aidlc-links/aidlc_links.py -> plugins/*/scripts/aidlc_links.py, wherever one exists
+  shared/artifact-tools/artifact_tools.py -> plugins/*/scripts/artifact_tools.py, wherever one exists
   shared/rev-diff/rev-diff.js       -> every page that carries /* rev-diff.js:begin */ and :end */ (what changed between
   shared/rev-diff/rev-diff.css         rounds, word by word); the CSS between /* rev-diff.css:begin */ and :end */
 
@@ -20,7 +21,8 @@ shared/, and this script writes it into every plugin that carries it:
                                      <script> of its own before its first <script>
   sync-shared.py --add-viz <html>    give a page the gate-viz blocks (CSS at the end of its first <style>, script before its first <script>)
   sync-shared.py --add-python <dir>  copy aidlc_ids.py into a plugin's scripts folder
-  sync-shared.py --add-links <dir>   copy aidlc_links.py into a plugin's scripts folder
+  sync-shared.py --add-links <dir>   copy aidlc_links.py, and artifact_tools.py it needs, into a plugin's scripts folder
+  sync-shared.py --add-tools <dir>   copy artifact_tools.py into a plugin's scripts folder
 
 Edit the shared copy, never a plugin's. Standard library only.
 """
@@ -36,6 +38,8 @@ SHARED = os.path.join(ROOT, "shared", "aidlc-ids")
 PY = "aidlc_ids.py"
 LINKS_PY = "aidlc_links.py"
 LINKS = os.path.join(ROOT, "shared", "aidlc-links")
+TOOLS_PY = "artifact_tools.py"
+TOOLS = os.path.join(ROOT, "shared", "artifact-tools")
 BLOCKS = {"aidlc-ids.js": "aidlc-ids/aidlc-ids.js", "aidlc-ids.css": "aidlc-ids/aidlc-ids.css",
           "rev-diff.js": "rev-diff/rev-diff.js", "rev-diff.css": "rev-diff/rev-diff.css",
           "gate-viz.js": "gate-viz/gate-viz.js", "gate-viz.css": "gate-viz/gate-viz.css"}
@@ -68,6 +72,7 @@ def pythons():
     """[(plugin copy, canonical copy)] of every shared Python file a plugin carries."""
     out = [(p, os.path.join(SHARED, PY)) for p in glob.glob(os.path.join(ROOT, "plugins", "*", "scripts", PY))]
     out += [(p, os.path.join(LINKS, LINKS_PY)) for p in glob.glob(os.path.join(ROOT, "plugins", "*", "scripts", LINKS_PY))]
+    out += [(p, os.path.join(TOOLS, TOOLS_PY)) for p in glob.glob(os.path.join(ROOT, "plugins", "*", "scripts", TOOLS_PY))]
     return sorted(out)
 
 
@@ -111,6 +116,7 @@ def main(argv=None):
     ap.add_argument("--add-viz", action="append", default=[])
     ap.add_argument("--add-python", action="append", default=[])
     ap.add_argument("--add-links", action="append", default=[])
+    ap.add_argument("--add-tools", action="append", default=[])
     args = ap.parse_args(argv)
     for path in args.add_page:
         add_page(os.path.abspath(path))
@@ -122,6 +128,9 @@ def main(argv=None):
     for folder in args.add_links:
         os.makedirs(folder, exist_ok=True)
         write(os.path.join(folder, LINKS_PY), read(os.path.join(LINKS, LINKS_PY)))
+    for folder in args.add_links + args.add_tools:
+        os.makedirs(folder, exist_ok=True)
+        write(os.path.join(folder, TOOLS_PY), read(os.path.join(TOOLS, TOOLS_PY)))
     stale = []
     for path, source in pythons():
         canonical = read(source)

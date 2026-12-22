@@ -52,7 +52,7 @@ def gate_question(text, header="Approval", labels=("Approve", "Request Changes")
 
 
 REFUSAL_SHAPE = re.compile(r"Refused: [^\n]+\nDo this:\n(?:\d+\. [^\n]+\n)+It worked when: [^\n]+\n"
-                           r"\(Blocked by the approval-gates plugin\.[^\n]*\)\n?$")
+                           r"\(Blocked by the approval-gates plugin\.[^\n]*\)\n?(?:\(This is a cloud session: [^\n]*\)\n?)?$")
 
 
 def assert_refusal_shape(test, text):
