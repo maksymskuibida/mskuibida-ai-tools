@@ -1,24 +1,25 @@
 ---
 name: approval-gates
-description: Use at every AI-DLC approval gate (and, at a unit-end gate answered Test first, for the test plan of its not-verified points: § 7). First read aidlc/.aidlc-unit-scope.json: for the Code Generation plan approval and the unit-end gate of a Unit claimed with gate_rhythm "unit-end", and for the Code Generation plan approval of an intent with no Units (`--unit intent`), go straight to the unit-end flow (unit_bundle.py, a bundles/ row in "AI-DLC unit approvals"); every other gate follows the per-stage flow. At the gates that settle the components and the Units, and at a Unit's end, build the project map first (§ 8; map_bundle.py, a maps/ row in "AI-DLC maps"): the guard refuses the question without a current one. Per-stage flow: right after `aidlc engine orchestrate report --result awaiting-approval` (or `--result revised`) and before the Approval question — draft the stage's page, judge the stage against its rules in judgment.json (the evaluation, every criterion, a one-sentence summary and label per item), finalize, publish it in the developer's "AI-DLC approval gates" artifact and send its link in a message of its own before the gate question. Also when the review brief is printed with open findings (no Findings question: fix what is certain, put the rest on the gate page as cards the developer sorts), and when the developer answered, to read the notes and the finding sort they left in the page.
+description: Use at every AI-DLC approval gate (and, at a unit-end gate answered Test first, for the test plan of its not-verified points: § 7). First run scripts/unit_rhythm.py (the Unit this checkout builds, taken or claimed, and its rhythm): for the Code Generation plan approval and the unit-end gate of a Unit with the "unit-end" rhythm, and for the Code Generation plan approval of an intent with no Units (`--unit intent`), go straight to the unit-end flow (unit_bundle.py, a bundles/ row in "AI-DLC unit approvals"); every other gate follows the per-stage flow. At the gates that settle the components and the Units, and at a Unit's end, build the project map first (§ 8; map_bundle.py, a maps/ row in "AI-DLC maps"): the guard refuses the question without a current one. Per-stage flow: right after `aidlc engine orchestrate report --result awaiting-approval` (or `--result revised`) and before the Approval question — draft the stage's page, judge the stage against its rules in judgment.json (the evaluation, every criterion, a one-sentence summary and label per item), finalize, publish it in the developer's "AI-DLC approval gates" artifact and send its link in a message of its own before the gate question. Also when the review brief is printed with open findings (no Findings question: fix what is certain, put the rest on the gate page as cards the developer sorts), and when the developer answered, to read the notes and the finding sort they left in the page.
 ---
 
 # Approval gates
 
 ## 0. Decide the flow first — before anything else
 
-There are two flows with different scripts, different rows and a different artifact. Read
-`aidlc/.aidlc-unit-scope.json` in the project (the claim's stamp) and pick:
+There are two flows with different scripts, different rows and a different artifact. Run
+`python3 "${CLAUDE_PLUGIN_ROOT}/scripts/unit_rhythm.py"` in the project: it prints the Unit this checkout builds and its
+`rhythm`, from a taken Unit's own build (AI-DLC 2.12.0) or from the claim's stamp. Then pick:
 
 | The gate in hand | Flow |
 |---|---|
-| `"gate_rhythm": "unit-end"` **and** it is the Unit's Code Generation **plan approval** (Approve Plan) **or** its **unit-end gate** (`directive.unit_gate: "unit-end"`; the gate of the Unit's **last stage**: Code Generation, or the last per-Unit stage the project's stage graph puts after it, such as a custom stage "approved with the Unit") | **Unit-end flow → § 5.** `unit_bundle.py`, a `bundles/<id>` row, the artifact **AI-DLC unit approvals**. Go straight there; do not read §§ 1–4 for it. |
+| `"rhythm": "unit-end"` **and** it is the Unit's Code Generation **plan approval** (Approve Plan) **or** its **unit-end gate** (a taken Unit: `aidlc engine bolt checkpoint --action ask --kind unit`; a claimed one: `directive.unit_gate: "unit-end"`; the gate of the Unit's **last stage**: Code Generation, or the last per-Unit stage the project's stage graph puts after it, such as a custom stage "approved with the Unit") | **Unit-end flow → § 5.** `unit_bundle.py`, a `bundles/<id>` row, the artifact **AI-DLC unit approvals**. Go straight there; do not read §§ 1–4 for it. |
 | The Code Generation **plan approval** (Approve Plan) of an intent with **no Units** (the directive carries no `unit` and `construction/` holds only stage folders, no Unit folder) | **Plan-page flow → § 5**, with `--unit intent` (the whole intent stands as the Unit; the page is titled "Approve plan"). Only the plan approval: that intent's Code Generation **completion gate** stays per-stage. |
-| Any other gate: every gate of a `per-stage` Unit or of a project with no claim, and every design-stage gate of a unit-end Unit (the stages that run with no approval between them), and every run-once custom stage of the project's stage graph (no `for_each`; its graph name is the page's stage name) | **Per-stage flow → §§ 1–4.** `gate_bundle.py`, a `gates/<id>` row, the artifact **AI-DLC approval gates**. |
+| Any other gate: every gate of a `per-stage` Unit or of a project with no team Unit, and every design-stage gate of a unit-end Unit (the stages that run with no approval between them), and every run-once custom stage of the project's stage graph (no `for_each`; its graph name is the page's stage name) | **Per-stage flow → §§ 1–4.** `gate_bundle.py`, a `gates/<id>` row, the artifact **AI-DLC approval gates**. |
 
 A `gates/` row written for a unit-end Unit's plan approval or unit-end gate is the wrong page: the hook refuses
-the write and says so. The hook's message at the gate names the flow too; when it and this table disagree, the
-stamp wins.
+the write and says so. The hook's message at the gate names the flow too; when it and this table disagree,
+`unit_rhythm.py` wins.
 
 ## Per-stage flow
 
@@ -198,13 +199,23 @@ and never update a row: each presentation is a fresh id.
 
 ## 5. Unit-end flow: a Unit with the unit-end rhythm
 
-*(You are here from § 0: the Unit's plan approval or its unit-end gate.)* A team Unit claimed with `--rhythm unit-end` (the claim's stamp `aidlc/.aidlc-unit-scope.json` says
-`"gate_rhythm": "unit-end"`) stops for the developer twice, not once per stage: the design stages run with their
+*(You are here from § 0: the Unit's plan approval or its unit-end gate.)* A team Unit with the `unit-end` rhythm (`unit_rhythm.py` says so) stops for the developer twice, not once per stage: the design stages run with their
 reviewer rounds and no approval between them, then the **plan page** at the Code Generation plan approval (the
-developer's one look at every design stage), then the code, then the **unit-end page** at the Unit's one gate
-(`directive.unit_gate: "unit-end"`). Each page is one gate bundle, a JSON file whose contract is
+developer's one look at every design stage), then the code, then the **unit-end page** at the Unit's one gate. Each page is one gate bundle, a JSON file whose contract is
 `contract/README.md` and `contract/gate-bundle.schema.json` in this plugin, rendered by `unit-gate.html` next to this
 file. Under `per-stage`, everything above (§ 1 to § 4) applies unchanged.
+
+**The gate of a taken Unit (AI-DLC 2.12.0)** is the engine's Construction checkpoint. After the code is built and verified:
+
+1. `aidlc engine bolt checkpoint --action ask --unit <unit> --kind unit` opens it. Publish the unit-end page now, then ask the
+   engine's question ("Verified with `<command>` (exit 0). Approve this completed <unit>?").
+2. Record the answer with `--action approve ... --user-input "Approve"`, or `--action reject ... --user-input "Request Changes"
+   --reason "<their words and page notes>"`. The hook refuses both until the page is published.
+3. After **Test first** (§ 7), run `--action ask` again before the question is asked again.
+
+Wherever this skill says the unit-end gate's `rejected` report, a taken Unit uses `--action reject`. The engine's earlier question
+"Use this command to verify each completed Unit?" (header Verification) is no gate and needs no page. When the developer chose to
+continue automatically, the engine approves the Unit itself with no question, and there is no page.
 
 **The artifact (once per developer).** `Artifact` → `action: "list"` → the artifact titled **AI-DLC unit
 approvals**. If there is none, publish `unit-gate.html` once: `capabilities: {db: {}, user: {}}`, `icon: "checklist"`,

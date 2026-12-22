@@ -45,7 +45,7 @@ stage, the unit-end page lists the custom stages' documents as `built` rows, and
 
 ## A Unit with the unit-end rhythm
 
-A team Unit claimed with `--rhythm unit-end` (the `unit-claim` plugin asks for the rhythm before the claim) runs its
+A team Unit with the `unit-end` rhythm (the `unit-claim` plugin asks for the rhythm before the Unit is taken or claimed) runs its
 design stages with their reviewer rounds and no approval between them. You stop twice:
 
 - **The plan page**, at the Code Generation plan approval. This is your one look at every design stage. It shows:
@@ -61,6 +61,12 @@ design stages with their reviewer rounds and no approval between them. You stop 
   - what isn't verified yet;
   - what was built, in plain words, with a small map of how the pieces connect;
   - the approved design.
+
+The plugin finds the Unit and its rhythm with `scripts/unit_rhythm.py`. For a Unit that was **taken** (AI-DLC 2.12.0) they are in
+the build's own `aidlc-state.md`: `Unit Build`, with Construction Iteration `unit-major` and Construction Checkpoints `enabled`
+meaning unit-end. For a **claimed** one they are in the claim's stamp. A taken Unit's end gate is the engine's Construction
+checkpoint (`aidlc engine bolt checkpoint --kind unit`): its `ask` opens the gate, and the question and the recorded answer wait
+for the page.
 
 Each page is one **gate bundle**: a JSON file whose contract is [`contract/README.md`](contract/README.md) and
 [`contract/gate-bundle.schema.json`](contract/gate-bundle.schema.json). `unit_bundle.py draft` fills every row it can

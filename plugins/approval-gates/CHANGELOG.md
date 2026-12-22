@@ -1,5 +1,17 @@
 # approval-gates changelog
 
+## 1.41.0
+
+Units that are taken: AI-DLC 2.12.0 (marketplace 1.77.0). Templates changed: none; new script: `unit_rhythm.py`.
+
+- **The rhythm of a taken Unit.** A take leaves no claim stamp, so its plan approval and its end were treated as per-stage gates. The
+  guard and the skill now read the Unit and its rhythm with `unit_rhythm.py`: the active build's own state first, then the claim
+  stamp, at its new place (`aidlc/.aidlc-engine/units/claimed.json`) or the old one.
+- **The unit-end gate of a taken Unit.** 2.12.0 asks for it with `aidlc engine bolt checkpoint --action ask --kind unit`, not with a
+  stage report. The guard opens the gate there and holds the question, `--action approve` and `--action reject` until the unit-end page
+  is published. An approval the engine gives itself in automatic mode needs no page.
+- **The verification command question** (header Verification) is no gate.
+
 ## 1.40.0
 
 The Units map is drawn at the Units Generation plan approval, before the plan is approved (marketplace 1.66.0). Templates changed: **`maps.html` changed** (a "Proposed — plan not approved yet" note, "proposed" in the tabs and the index, and "since the approved plan" on the next revision; republish it to the same URL once); `map.schema.json` gained `proposed`, `basis` and `previous.proposed`.

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """The claim choice of a team Unit: which design stages run and which approval rhythm it is claimed with.
 
-    claim_choice.py stages   [--project-dir <dir>]                 the per-Unit stages a claim can leave out (the stage graph's, else the
-                                                                   four design stages) and their `condition:`
+    claim_choice.py stages   [--unit <u>] [--project-dir <dir>]    the per-Unit stages a claim can leave out (the stage graph's, else the
+                                                                   four design stages) and their `condition:`; with --unit, only
+                                                                   those the lead's plan still runs for a Unit that is taken
     claim_choice.py brief    --unit <u> [--project-dir <dir>]      what the recommendation reads: the stages, the
                                                                    Unit's entry in unit-of-work.md and its stories
     claim_choice.py status   --unit <u> [--project-dir <dir>]      the choice recorded for the Unit, or null; whether a
@@ -10,9 +11,14 @@
                                                                    asked again (`ask`); the flags its claim takes
     claim_choice.py engine   [--project-dir <dir>]                 what the project's pinned engine accepts at a claim:
                                                                    its rhythms, and whether it takes --skip-stages
+    claim_choice.py questions --unit <u> [--project-dir <dir>]     the claim dialog as AskUserQuestion takes it (metadata and
+                                                                   questions): what the agent passes, word for word
+    claim_choice.py apply    --unit <u> [--project-dir <dir>]      the commands that bring a taken Unit's build to the
+                                                                   recorded choice, one per line (none when it matches)
     claim_choice.py record   --unit <u> --stages <a,b|none> --rhythm <r> [--project-dir <dir>]
                              record the developer's answer; run by the plugin's mod after the claim dialog, never by
-                             the agent (the hook refuses it from Bash)
+                             the agent (the hook refuses it from Bash). Where the mod does not run, the hook records
+                             the answers of the plain dialog (`questions`) itself.
     claim_choice.py skips    --unit <u> [--project-dir <dir>]      the skip report of every stage the choice leaves out
     claim_choice.py forget   --unit <u> [--project-dir <dir>]      drop the answer recorded for the Unit
 
@@ -20,6 +26,12 @@ The answer of each Unit is kept in <data>/answers/<project key>/<intent>/<unit>.
 else ~/.claude/plugins/data/unit-claim, and the project key is the main checkout's, shared by its git worktrees.
 Nothing is saved across Units: every claim is asked, and an answer serves the one claim it was given for: once that claim goes through it is marked used
 (`claimedAt`), and a later claim of the same Unit asks again. Standard library only.
+
+Claim and take (AI-DLC 2.12.0): work teams build is TAKEN from the lead's shared plan (`aidlc engine unit take <unit> --plan
+<id> --from <address>`). A take accepts neither --rhythm nor --skip-stages: it starts a record of its own for the Unit (its
+aidlc-state.md says `Unit Build: <unit>`), with the rhythm of the lead's plan. So for a take the choice is applied right
+after it, with the engine's own commands in that record (`apply_commands`): the two Construction setters for the rhythm,
+`recompose --skip` for the left-out stages still ahead, a skip report for the one the build is at.
 """
 
 import argparse
@@ -28,6 +40,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 
 DESIGN_STAGES = ("functional-design", "nfr-requirements", "nfr-design", "infrastructure-design")
@@ -50,6 +63,14 @@ NEEDS = {"nfr-design": "nfr-requirements"}
 # The rhythms this plugin knows; the mod asks the pinned engine (`aidlc unit claim --help`) for the ones it accepts.
 RHYTHMS = ("per-stage", "unit-end")
 SKIP_REASON = "the person asked to skip it at claim"
+# A rhythm as a taken Unit's own state holds it: (Construction Iteration, Construction Checkpoints).
+BUILD_RHYTHM = {"unit-end": ("unit-major", "enabled"), "per-stage": ("stage-major", "disabled")}
+RHYTHM_NOTES = {
+    "unit-end": "Design stages run without a stop; you look at the plan page, then the unit-end page",
+    "per-stage": "An approval after every stage",
+}
+SUGGESTED = "Suggested stages"  # the option only the mod's own dialog has
+COUNTS = ("no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten")
 
 
 class ChoiceError(Exception):
@@ -203,18 +224,201 @@ def open_choice_for(project, unit):
     return choice if choice and not choice.get("claimedAt") else None
 
 
-def mark_claimed(project, unit):
-    """Record that the Unit's answer was used by a claim that went through, so a later claim asks again."""
-    choice = choice_for(project, unit)
+def mark_claimed(project, unit, **more):
+    """Record that the Unit's answer was used by a claim that went through, so a later claim asks again. `more` is kept
+    with it (`take`: the Unit was taken, so the choice is applied after it)."""
+    path, choice = stored_path(project, unit), choice_for(project, unit)
+    if more.get("take") or not choice or choice.get("claimedAt"):  # a take selects a new intent: only its mark tells the answer
+        path = taken_answer(project, unit) or path
+        choice = load(path)
     if choice and not choice.get("claimedAt"):
-        choice["claimedAt"] = now()
-        old = stored_path(project, unit)
+        choice.pop("taking", None)
+        choice.update(more, claimedAt=now())
         write(answer_path(project, unit), choice)  # into the active intent's folder, where a no-intent answer moves
-        if old != answer_path(project, unit):
+        if path != answer_path(project, unit):
             try:
-                os.remove(old)
+                os.remove(path)
             except OSError:
                 pass
+        return choice
+    return None
+
+
+def mark(project, unit, **more):
+    """Keep `more` with the Unit's answer where it is."""
+    choice = choice_for(project, unit)
+    if choice:
+        choice.update(more)
+        write(stored_path(project, unit), choice)
+
+
+def taken_answer(project, unit):
+    """Where the open answer of a Unit just taken is, or None. A take selects a record of its own, so the answer sits
+    under the intent (or no-intent) that was active at the dialog: the one the take was let through with (`taking`)."""
+    folder = os.path.dirname(os.path.dirname(answer_path(project, unit)))
+    found = []
+    try:
+        intents = sorted(os.listdir(folder))
+    except OSError:
+        return None
+    for intent in intents:
+        path = os.path.join(folder, intent, os.path.basename(answer_path(project, unit)))
+        answer = load(path)
+        if answer and not answer.get("claimedAt") and isinstance(answer.get("stages"), list) and answer.get("rhythm") in RHYTHMS:
+            found.append((str(answer.get("taking") or ""), str(answer.get("at") or ""), path))
+    return max(found)[2] if found else None
+
+
+# ---------------------------------------------------------------- a taken Unit's own build, and the lead's plan
+
+def git(project, *args):
+    try:
+        done = subprocess.run(["git", "-C", project, *args], capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return done.stdout if done.returncode == 0 else ""
+
+
+def text_of(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def field(state, name):
+    found = re.search(rf"^\s*-\s*\*\*{re.escape(name)}\*\*:[ \t]*(.*?)[ \t]*$", state, re.M)
+    return found.group(1) if found else ""
+
+
+def build_in(folder):
+    """The taken Unit a record is the build of: {"unit", "home", "rhythm", "state"}, or None. The rhythm is None when
+    the record's two settings are neither rhythm's."""
+    state = text_of(os.path.join(folder, "aidlc-state.md"))
+    unit = field(state, "Unit Build")
+    if not unit:
+        return None
+    pair = (field(state, "Construction Iteration"), field(state, "Construction Checkpoints"))
+    rhythm = next((name for name, values in BUILD_RHYTHM.items() if values == pair), None)
+    return {"unit": unit, "home": field(state, "Home Work"), "rhythm": rhythm, "state": state}
+
+
+def active_build(project, unit=None):
+    """The taken build the checkout has selected (of `unit`, when given), or None."""
+    if intent_of(project) == NO_INTENT:
+        return None
+    build = build_in(intent_dir(project))
+    return build if build and (unit is None or build["unit"] == unit) else None
+
+
+def records(project):
+    """Every intent record folder in the checkout, the most recently changed first."""
+    out = []
+    spaces = os.path.join(project, "aidlc", "spaces")
+    try:
+        for space in os.listdir(spaces):
+            intents = os.path.join(spaces, space, "intents")
+            if os.path.isdir(intents):
+                out += [os.path.join(intents, name) for name in os.listdir(intents)
+                        if os.path.isfile(os.path.join(intents, name, "aidlc-state.md"))]
+    except OSError:
+        pass
+    return sorted(out, key=lambda p: os.path.getmtime(os.path.join(p, "aidlc-state.md")), reverse=True)
+
+
+def carries_on(project, unit, plan=None):
+    """True when a take of the Unit carries on a build that exists: it is in this checkout, or the Unit's claim, as last
+    fetched, is held by this git user (the engine's own test). That build has its rhythm and stages, so nothing is asked."""
+    for folder in records(project):
+        build = build_in(folder)
+        if build and build["unit"] == unit and (not plan or build["home"].replace("-", "").endswith(plan)):
+            return True
+    if not plan:
+        return False
+    me, email = git(project, "config", "user.name").strip(), git(project, "config", "user.email").strip()
+    for ref in git(project, "for-each-ref", "--format=%(refname)", f"refs/aidlc/home/{plan}/").split():
+        if not ref.endswith(f"/claims/{unit}"):
+            continue
+        try:
+            claim = json.loads(git(project, "show", f"{ref}:unit.json"))
+        except ValueError:
+            continue
+        if not isinstance(claim, dict) or claim.get("status") != "claimed" or claim.get("open_again") is not None:
+            continue
+        if claim.get("taken_by") and (claim["taken_by"] == me or (email and git(project, "log", "-1", "--format=%ae", ref).strip() == email)):
+            return True
+    return False
+
+
+def plan_of(project, unit):
+    """(ref, plan.json) of the lead's shared plan that holds the Unit, as the engine last fetched it; the newest when
+    several do. (None, None) without one."""
+    for ref in git(project, "for-each-ref", "--sort=-committerdate", "--format=%(refname)", "refs/aidlc/home/").split():
+        if not ref.endswith("/plan"):
+            continue
+        try:
+            plan = json.loads(git(project, "show", f"{ref}:plan.json"))
+        except ValueError:
+            continue
+        if isinstance(plan, dict) and any(isinstance(u, dict) and u.get("name") == unit for u in plan.get("units") or []):
+            return ref, plan
+    return None, None
+
+
+def rows_of(state):
+    """{stage: (box, plan)} of a state file's Stage Progress: `- [ ] nfr-design — EXECUTE` is (" ", "EXECUTE")."""
+    return {m.group(2): (m.group(1), m.group(3)) for m in
+            re.finditer(r"^- \[(.)\] ([a-z0-9][a-z0-9-]*)\b[^\n]*?\b(EXECUTE|SKIP)\b", state, re.M)}
+
+
+def stages_question(unit):
+    return f"Which design stages run for `{unit}`?"
+
+
+def rhythm_question(unit):
+    return f"Which approval rhythm for `{unit}`?"
+
+
+def answer_message(project, unit):
+    """The id of the message the engine keeps the developer's dialog answer in, or "". The engine changes a rhythm only
+    with the message in which the person asked for it, and the dialog's answer is that message."""
+    folder = os.path.join(project, "aidlc", ".aidlc-engine", "sessions", "messages")
+    best = ("", "")
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return ""
+    for name in names:
+        message = load(os.path.join(folder, name)) if name.endswith(".json") else None
+        picks = message.get("picker") if message else None
+        if isinstance(picks, list) and any(isinstance(p, dict) and str(p.get("question", "")).startswith(rhythm_question(unit)) for p in picks):
+            best = max(best, (str(message.get("at", "")), str(message.get("id") or name[:-5])))
+    return best[1] if re.fullmatch(r"[0-9a-f]{8,}", best[1]) else ""
+
+
+def apply_commands(project, unit, choice):
+    """The engine commands that bring the taken Unit's build to the choice, in the order they are run; [] when it matches.
+    `recompose` skips stages still ahead and refuses the one the build is at, and skipping that one moves the build on to
+    the next: so the stages ahead come first and the skip report last."""
+    build = active_build(project, unit)
+    if not build or not choice:
+        return []
+    out = []
+    iteration, checkpoints = BUILD_RHYTHM[choice["rhythm"]]
+    said = answer_message(project, unit)
+    said = f" --message {said}" if said else ""
+    if field(build["state"], "Construction Iteration") != iteration:
+        out.append(f"aidlc engine state set-construction-iteration {iteration}{said}")
+    if field(build["state"], "Construction Checkpoints") != checkpoints:
+        out.append(f"aidlc engine state set-construction-checkpoints {checkpoints}{said}")
+    rows = rows_of(build["state"])
+    left = [(s, rows[s][0]) for s in left_out(choice) if s in rows and rows[s][1] == "EXECUTE"]
+    ahead = [s for s, box in left if box == " "]
+    if ahead:
+        out.append(f'aidlc engine recompose --skip {",".join(ahead)} --reason "{SKIP_REASON}"')
+    out += [skip_command(s, unit) for s, box in left if box in "-?R"]
+    return out
 
 
 # ---------------------------------------------------------------- the choice itself
@@ -245,7 +449,7 @@ def parse_stages(text, stages=None):
     if isinstance(text, list):
         parts = text
     else:
-        if re.fullmatch(r"\s*(none|no stages?|skip (them )?all|nothing)\s*\.?\s*", str(text), re.I):
+        if re.fullmatch(r"\s*(none|no (design )?stages?|skip (them )?all|nothing)\s*\.?\s*", str(text), re.I):
             return []
         parts = re.split(r"\s*(?:,|;|\band\b|\n)\s*", str(text))
     found = []
@@ -276,15 +480,18 @@ def with_needs(stages, listed=None):
 def record_answer(project, unit, stages, rhythm):
     """Write the Unit's answer. Returns (choice, notes). The answer keeps the stages it was asked about (`offered`), so
     what it leaves out stays the same even if the stage graph changes before the claim."""
-    listed = stage_list(project)
+    listed = stage_list(project, unit)
     stages, notes = with_needs(stages, listed)
     choice = {"unit": unit, "stages": stages, "offered": [s["slug"] for s in listed], "rhythm": rhythm, "at": now()}
+    if active_build(project, unit):
+        choice.update(take=True, claimedAt=now())  # answered after its take: it belongs to the build in hand
     write(answer_path(project, unit), choice)
     return choice, notes
 
 
 def left_out(choice):
-    offered = (choice or {}).get("offered") or list(DESIGN_STAGES)
+    offered = (choice or {}).get("offered")
+    offered = list(DESIGN_STAGES) if offered is None else offered
     return [s for s in offered if s not in (choice or {}).get("stages", [])]
 
 
@@ -327,7 +534,24 @@ def read_graph(project):
         return []
 
 
-def stage_list(project):
+def stage_list(project, unit=None):
+    """The stages of `graph_stages`; with `unit`, only those that can still run for it when it is a taken Unit: the ones
+    its build runs, else the ones the lead's plan gives every Unit (none, when the plan starts Units at the code)."""
+    listed = graph_stages(project)
+    if not unit:
+        return listed
+    build = active_build(project, unit)
+    if build:
+        rows = rows_of(build["state"])
+        return [s for s in listed if rows.get(s["slug"], ("", ""))[1] == "EXECUTE"]
+    if active_build(project) or not entry_in(intent_dir(project), unit):
+        plan = plan_of(project, unit)[1]
+        if plan and isinstance(plan.get("unit_stages"), list):
+            return [s for s in listed if s["slug"] in plan["unit_stages"]]
+    return listed
+
+
+def graph_stages(project):
     """[{slug, name, condition, execution, custom}] of the per-Unit stages a claim can leave out, in the project's stage
     graph's order: the stages with for_each "unit-of-work" except code-generation, the project's own among them. The
     engine's `claim --skip-stages` takes any of them, an ALWAYS one too (only code-generation stays), so they are all
@@ -353,27 +577,26 @@ def stage_list(project):
     return out
 
 
-def stage_info(project):
-    return stage_list(project)
-
-
 def engine(project):
     """What the project's pinned engine accepts at a claim, from the claim's usage line in its harness
-    (`<harness>/tools/aidlc-unit.ts`): {"rhythms": [...], "skipStages": bool, "usage": str}. Read from the file, not
-    by running `aidlc`, which fails while the project's pin is not registered on the machine."""
-    usage = ""
+    (`<harness>/tools/aidlc-unit.ts`): {"rhythms": [...], "skipStages": bool, "takes": bool, "usage": str}. Read from
+    the file, not by running `aidlc`, which fails while the project's pin is not registered on the machine. `takes`: the
+    engine knows `unit take` (2.12.0); it prints a claim's help for `--help`, where older ones claim despite it."""
+    usage, takes = "", False
     for harness in (".claude", ".kiro", ".codex"):
         try:
             with open(os.path.join(project, harness, "tools", "aidlc-unit.ts"), encoding="utf-8") as f:
-                found = re.search(r"Usage: aidlc-unit claim[^\"'`\n]*", f.read())
+                source = f.read()
         except OSError:
             continue
+        takes = takes or re.search(r"\bfunction takeUnit\b", source) is not None
+        found = re.search(r"Usage: aidlc-unit claim[^\"'`\n]*", source)
         if found:
             usage = found.group(0).strip()
             break
     rhythms = re.search(r"--rhythm\s+([a-z|-]+)", usage)
     return {"rhythms": [r for r in rhythms.group(1).split("|") if r] if rhythms else list(RHYTHMS),
-            "skipStages": "--skip-stages" in usage, "usage": usage}
+            "skipStages": "--skip-stages" in usage, "takes": takes, "usage": usage}
 
 
 def claim_flags(choice, eng):
@@ -389,15 +612,10 @@ def intent_dir(project):
     return os.path.join(project, "aidlc", "spaces", active_space(project), "intents", intent_of(project))
 
 
-def section(path, heading):
-    """The Markdown section whose heading matches `heading` (a regex), down to the next heading of its level or above."""
-    try:
-        with open(path, encoding="utf-8") as f:
-            lines = f.read().splitlines()
-    except OSError:
-        return ""
+def section(text, heading):
+    """The section of a Markdown text whose heading matches `heading` (a regex), down to the next heading of its level or above."""
     out, level = [], None
-    for line in lines:
+    for line in text.splitlines():
         mark = re.match(r"^(#{1,6})\s", line)
         if level is None:
             if mark and re.search(heading, line, re.I):
@@ -409,16 +627,98 @@ def section(path, heading):
     return "\n".join(out).strip()
 
 
+UNIT_OF_WORK = "inception/units-generation/unit-of-work.md"
+STORIES = "inception/user-stories/stories.md"
+
+
+def entry_in(folder, unit):
+    return section(text_of(os.path.join(folder, *UNIT_OF_WORK.split("/"))), rf"\b{re.escape(unit)}\b")
+
+
 def brief(project, unit):
-    """What the stage recommendation reads: the four stages and their conditions, the Unit's entry, its stories."""
-    folder = intent_dir(project)
-    entry = section(os.path.join(folder, "inception", "units-generation", "unit-of-work.md"), rf"\b{re.escape(unit)}\b")
-    stories = []
-    for story in sorted(set(re.findall(r"\bUS\d+(?:\.\d+)*\b", entry))):
-        text = section(os.path.join(folder, "inception", "user-stories", "stories.md"), rf"\b{re.escape(story)}\b")
-        if text:
-            stories.append(text)
-    return {"unit": unit, "stages": stage_info(project), "entry": entry, "stories": stories}
+    """What the stage recommendation reads: the stages and their conditions, the Unit's entry, its stories. They come
+    from the active intent; before a take that is no intent, or another Unit's build, so then from the lead's shared plan
+    as the engine fetched it, else from any record in the checkout that holds the Unit."""
+    active = intent_dir(project)
+    sources = [lambda rel: text_of(os.path.join(active, *rel.split("/")))]
+    ref = plan_of(project, unit)[0]
+    if ref:
+        shared = lambda rel: git(project, "show", f"{ref}:inputs/{rel}")  # noqa: E731
+        sources.insert(0 if active_build(project) else 1, shared)
+    sources += [lambda rel, folder=folder: text_of(os.path.join(folder, *rel.split("/"))) for folder in records(project)]
+    entry, stories = "", []
+    for read in sources:
+        entry = section(read(UNIT_OF_WORK), rf"\b{re.escape(unit)}\b")
+        if entry:
+            told = read(STORIES)
+            stories = [s for s in (section(told, rf"\b{re.escape(story)}\b") for story in
+                                   sorted(set(re.findall(r"\bUS\d+(?:\.\d+)*\b", entry)))) if s]
+            break
+    return {"unit": unit, "stages": stage_list(project, unit), "entry": entry, "stories": stories}
+
+
+# ---------------------------------------------------------------- the dialog without the mod
+
+def all_label(stages):
+    return f"All {COUNTS[len(stages)] if len(stages) < len(COUNTS) else len(stages)} stages"
+
+
+def dialog(project, unit):
+    """The claim dialog as AskUserQuestion takes it. The plugin's mod replaces the questions with its own and adds its
+    recommendation; where no mod runs, the developer answers these, and the hook records them (`read_dialog`)."""
+    stages = stage_list(project, unit)
+    questions = []
+    if 2 <= len(stages) <= 4:
+        questions.append({"question": stages_question(unit) + ' Pick each one that runs; for none, type "none" under Other.',
+                          "header": "Stages", "multiSelect": True,
+                          "options": [{"label": s["name"], "description": short(s["condition"])} for s in stages]})
+    elif stages:
+        questions.append({"question": stages_question(unit), "header": "Stages", "multiSelect": False, "options": [
+            {"label": all_label(stages) if len(stages) > 1 else stages[0]["name"], "description": ", ".join(s["name"] for s in stages)},
+            {"label": "No design stages", "description": "Start at the code plan"}]})
+    rhythms = sorted(engine(project)["rhythms"], key=lambda r: r != "unit-end")
+    questions.append({"question": rhythm_question(unit), "header": "Rhythm", "multiSelect": False,
+                      "options": [{"label": r, "description": RHYTHM_NOTES.get(r, f"The engine's {r} rhythm")} for r in rhythms[:4]]})
+    return {"questions": questions, "metadata": {"source": f"unit-claim:{unit}"}}
+
+
+def read_dialog(project, unit, answers):
+    """(stages, rhythm, [problem]) from the plain dialog's answers ({question: answer})."""
+    listed = stage_list(project, unit)
+    problems = []
+
+    def answer_to(question):
+        return next((a for q, a in answers.items() if str(q).startswith(question)), None)
+
+    picked = answer_to(stages_question(unit))
+    if not listed:
+        stages = []
+    elif isinstance(picked, str) and norm(picked) == norm(all_label(listed)):
+        stages = [s["slug"] for s in listed]
+    else:
+        stages = parse_stages(picked, listed) if picked not in (None, "", []) else None
+        if stages is None:
+            problems.append(f"the stages {picked!r} could not be read; the stages are {', '.join(s['name'] for s in listed)}, or none")
+    rhythm = norm(answer_to(rhythm_question(unit)) or "").replace(" ", "-")
+    if rhythm not in RHYTHMS:
+        problems.append(f"the rhythm {answer_to(rhythm_question(unit))!r} could not be read; it is one of {', '.join(RHYTHMS)}")
+    return stages, rhythm, problems
+
+
+def next_step(project, unit, choice):
+    """What the agent does once the answer is recorded, as one sentence."""
+    if active_build(project, unit):
+        commands = apply_commands(project, unit, choice)
+        if not commands:
+            return f"{unit} is already taken and its build matches the choice: run `aidlc engine orchestrate next`."
+        return f"{unit} is already taken: apply the choice to its build, in this order, then run `aidlc engine orchestrate next`: " + "; ".join(f"`{c}`" for c in commands)
+    eng = engine(project)
+    flags = claim_flags(choice, eng)
+    if not eng["takes"]:
+        return f"Claim with `{flags}` added to the engine's claim command."
+    return (f"Now take {unit} with the engine's own take command, exactly as its offer gives it (`aidlc engine unit take {unit} --plan "
+            "<id> --from <address>`): a take has no rhythm or stage flag, and the unit-claim hook names the commands that apply this "
+            f"choice right after it. Only if you run `unit claim` instead, add `{flags}` to it.")
 
 
 # ---------------------------------------------------------------- command line
@@ -426,11 +726,11 @@ def brief(project, unit):
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="claim_choice.py", description="The claim choice of a team Unit.")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("stages", "engine", "brief", "status", "record", "skips", "forget"):
+    for name in ("stages", "engine", "brief", "questions", "status", "record", "apply", "skips", "forget"):
         p = sub.add_parser(name)
         p.add_argument("--project-dir")
-        if name not in ("stages", "engine"):
-            p.add_argument("--unit", required=True)
+        if name != "engine":
+            p.add_argument("--unit", required=name != "stages")
         if name == "record":
             p.add_argument("--stages", required=True)
             p.add_argument("--rhythm", choices=RHYTHMS, required=True)
@@ -438,25 +738,32 @@ def main(argv=None):
     project = project_dir(given=args.project_dir)
     try:
         if args.cmd == "stages":
-            print(json.dumps(stage_info(project), indent=2))
+            print(json.dumps(stage_list(project, args.unit), indent=2))
         elif args.cmd == "engine":
             print(json.dumps(engine(project), indent=2))
         elif args.cmd == "brief":
             print(json.dumps(brief(project, args.unit), indent=2))
+        elif args.cmd == "questions":
+            print(json.dumps(dialog(project, args.unit), indent=2))
+        elif args.cmd == "apply":
+            print("\n".join(apply_commands(project, args.unit, choice_for(project, args.unit))))
         elif args.cmd == "status":
             choice = choice_for(project, args.unit)
             usable = open_choice_for(project, args.unit)
             flags = claim_flags(usable, engine(project)) if usable else None
             print(json.dumps({"unit": args.unit, "choice": choice, "used": bool(choice and choice.get("claimedAt")),
-                              "ask": usable is None, "claimFlags": flags}, indent=2))
+                              "ask": usable is None, "claimFlags": flags,
+                              "next": next_step(project, args.unit, usable) if usable else None,
+                              "apply": apply_commands(project, args.unit, choice)}, indent=2))
         elif args.cmd == "record":
-            stages = parse_stages(args.stages, stage_list(project))
+            stages = parse_stages(args.stages, stage_list(project, args.unit) or None)
             if stages is None:
                 raise ChoiceError(f"cannot read the stages {args.stages!r}; name them by slug, comma-separated, or none")
             choice, notes = record_answer(project, args.unit, stages, args.rhythm)
             eng = engine(project)
             skips = [] if eng["skipStages"] else [skip_command(s, args.unit) for s in left_out(choice)]
-            print(json.dumps({"choice": choice, "notes": notes, "claimFlags": claim_flags(choice, eng), "skips": skips}, indent=2))
+            print(json.dumps({"choice": choice, "notes": notes, "claimFlags": claim_flags(choice, eng), "skips": skips,
+                              "next": next_step(project, args.unit, choice)}, indent=2))
         elif args.cmd == "skips":
             choice = choice_for(project, args.unit)
             if not choice:

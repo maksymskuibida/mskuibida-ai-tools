@@ -1,6 +1,6 @@
 # Gate bundle contract (`aidlc-gate-bundle/1`)
 
-A gate bundle is the file the agent writes at a Unit gate when the Unit was claimed with the `unit-end` rhythm.
+A gate bundle is the file the agent writes at a Unit gate when the Unit was taken or claimed with the `unit-end` rhythm.
 There are two pages per Unit:
 
 - **`plan`**: shown at the Code Generation plan approval. It is the person's one look at every design stage of the Unit.

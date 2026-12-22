@@ -17,6 +17,14 @@ The order, for the session that claims a Unit:
     report skipped as the directive reaches them (an older one); `aidlc engine state unit start` of a left-out stage is
     refused either way.
 
+ 5. A TAKE (`aidlc engine unit take <unit> --plan <id> --from <address>`, AI-DLC 2.12.0: how a team's Unit is started) waits
+    for the same answer. It accepts no rhythm or stage flag and starts a build with the lead's rhythm, so right after it
+    the assistant is given the engine commands that bring the build to the answer (claim_choice.apply_commands), and
+    `aidlc engine orchestrate next` is refused in that build until its state matches. A take that carries on a build that
+    exists (it is in this checkout, or the Unit's claim is this git user's) asks nothing: that build keeps its own.
+ 6. Where the mod does not run, the dialog the assistant opens (`claim_choice.py questions`) is answered as it is; this
+    hook records its answers after the AskUserQuestion call. The mod's own dialog is told apart by its "Suggested stages".
+
 Fires on PreToolUse (refuses with exit 2 and the reason on stderr), PostToolUse and UserPromptSubmit. It does nothing
 outside an AI-DLC project, and never fails a PostToolUse or UserPromptSubmit call. It reads no transcript. Standard
 library only.
@@ -60,7 +68,7 @@ def tokens_of(line):
 
 def segments(command):
     out = []
-    for line in command.splitlines():
+    for line in re.sub(r"\\\r?\n", " ", command).splitlines():  # a backslash at a line's end goes on with the command
         try:
             toks = tokens_of(line)
         except ValueError:
@@ -96,7 +104,7 @@ def option(seg, name):
     return None
 
 
-VALUE_OPTIONS = {"--team", "--rhythm", "--skip-stages", "--space", "--intent", "--owner", "--label", "--user-input"}
+VALUE_OPTIONS = {"--plan", "--from", "--home", "--home-space", "--request-file", "--person-words", "--project-dir", "--team", "--rhythm", "--skip-stages", "--space", "--intent", "--owner", "--label", "--user-input"}
 
 
 def positional(tokens):
@@ -113,8 +121,56 @@ def positional(tokens):
     return None
 
 
+def routed(rest):
+    """The words after `aidlc` without the options before them (`--quiet`, `--project-dir <dir>`) and without `engine`."""
+    while rest and rest[0].startswith("-"):
+        rest = rest[2:] if rest[0] in VALUE_OPTIONS else rest[1:]
+    return rest[1:] if rest[:1] == ["engine"] else rest
+
+
+def unit_args(base, rest, verb):
+    """The arguments of `aidlc-unit.ts <verb> ...`, `aidlc unit <verb> ...` or `aidlc engine unit <verb> ...`, else None."""
+    if base.startswith("aidlc-unit") and rest[:1] == [verb]:
+        return rest[1:]
+    rest = routed(rest)
+    return rest[2:] if rest[:2] == ["unit", verb] else None
+
+
+def takes(command):
+    """[(unit or None, plan id or None)] of the Unit takes in a command line. `--help` on a take only prints its usage."""
+    found = []
+    if "take" not in command:
+        return found
+    for seg in segments(command):
+        for i, tok in enumerate(seg):
+            base = os.path.basename(tok)
+            args = unit_args(base, seg[i + 1:], "take") if base.startswith("aidlc") else None
+            if args is None:
+                continue
+            if "--help" not in args and "-h" not in args:
+                found.append((positional(args), option(args, "plan")))
+            break
+    return found
+
+
+def goes_on(command):
+    """Whether a command asks the engine for its next step (`aidlc [engine orchestrate] next` or
+    `continue`, or `aidlc-orchestrate.ts ...`)."""
+    for seg in segments(command) if "next" in command or "continue" in command else []:
+        for i, tok in enumerate(seg):
+            base, rest = os.path.basename(tok), seg[i + 1:]
+            if base.startswith("aidlc-orchestrate") and rest[:1] and rest[0] in ("next", "continue"):
+                return True
+            words = routed(rest) if base == "aidlc" else []
+            if words[:1] == ["orchestrate"]:
+                words = words[1:]
+            if words[:1] in (["next"], ["continue"]):
+                return True
+    return False
+
+
 def claims(command):
-    """[(unit or None, rhythm or None, skip-stages or None, helped)] of the Unit claims in a command line; a Unit of None
+    """[(unit or None, rhythm or None, skip-stages or None, helped)] of the Unit claims (takes are `takes`) in a command line; a Unit of None
     when the claim names no Unit that can be read (the claim is then refused). The engine ignores `--help`/`-h` on a
     claim and claims for real, so a claim that names a Unit is a claim with or without them (`helped` says it had one);
     only a help call with no Unit (`aidlc unit claim --help`) is left out."""
@@ -128,10 +184,9 @@ def claims(command):
                 continue
             rest = seg[i + 1:]
             helped = "--help" in rest or "-h" in rest
-            if base.startswith("aidlc-unit") and rest[:1] == ["claim"]:
-                unit = positional(rest[1:])
-            elif rest[:2] == ["unit", "claim"]:
-                unit = positional(rest[2:])
+            args = unit_args(base, rest, "claim")
+            if args is not None:
+                unit = positional(args)
             elif any(t == "--claim" or t.startswith("--claim=") for t in rest):
                 unit = option(rest, "claim")
             else:
@@ -158,10 +213,9 @@ def unit_starts(command):
 
 
 def ask_line(unit):
-    return (f"Open the claim dialog: one AskUserQuestion with metadata {{\"source\": \"unit-claim:{unit}\"}} and a "
-            f"placeholder question (\"Claim {unit}?\", options \"Yes\" and \"No\"). The unit-claim mod replaces it "
-            "with its Stages and Rhythm questions and shows its stage recommendation above them; do not answer it or "
-            "ask anything else. Then follow the line the mod adds after it.")
+    return (f"Open the claim dialog: run `python3 \"{SCRIPT}\" questions --unit {unit}` and call AskUserQuestion once with exactly "
+            f"the questions and the metadata ({{\"source\": \"unit-claim:{unit}\"}}) it prints. Do not answer it or ask anything else. "
+            "Then follow the `unit-claim:` line you get after it.")
 
 
 # ---------------------------------------------------------------- the events
@@ -196,6 +250,45 @@ def check_claim(project, unit, rhythm, skip):
                       + (f" (not --skip-stages {skip})" if skip else "") + ".")
 
 
+def check_take(project, unit, plan):
+    if not unit:
+        raise Refusal("This take names no Unit that can be read. Run the engine's own take command as its offer gives it, the Unit first.")
+    if cc.open_choice_for(project, unit):
+        cc.mark(project, unit, taking=cc.now())
+        return
+    if cc.carries_on(project, unit, plan):
+        return
+    raise Refusal(f"Before {unit} is taken, the developer chooses its design stages and rhythm. {ask_line(unit)}")
+
+
+def to_apply(project):
+    """(unit, choice, commands) of the taken build in hand while it does not match the answer it was taken with, else None."""
+    build = cc.active_build(project)
+    choice = cc.choice_for(project, build["unit"]) if build else None
+    if not choice or not choice.get("take") or choice.get("appliedAt"):
+        return None
+    return build["unit"], choice, cc.apply_commands(project, build["unit"], choice)
+
+
+def in_order(commands):
+    return "; ".join(f"({n}) `{c}`" for n, c in enumerate(commands, 1))
+
+
+def check_applied(project, command):
+    """`next` in a taken build waits until the build has the rhythm and the stages the developer chose."""
+    if not goes_on(command):
+        return
+    found = to_apply(project)
+    if not found or not found[2] or all(c in command for c in found[2]):
+        return
+    unit, _choice, commands = found
+    raise Refusal(f"{unit} was taken with the lead's settings, and the developer's choice is not in its build yet. Run, one by one: "
+                  f"{in_order(commands)}. Then run this command again. If the engine refuses one of them for naming no message, run it "
+                  "with `--message <id>`, the id it names for the developer's answer to the claim dialog. If it refuses for "
+                  "another reason, tell the developer what it said; only when they say to go on without it, run "
+                  f"`python3 \"{SCRIPT}\" forget --unit {unit}`.")
+
+
 def pre(event, project):
     tool, ti = event.get("tool_name"), event.get("tool_input") or {}
     if tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
@@ -210,13 +303,20 @@ def pre(event, project):
     if records(command):
         raise Refusal("`claim_choice.py record` is run by the unit-claim mod with the developer's answer, never from "
                       "Bash. Open the claim dialog instead.")
+    for unit, plan in takes(command):
+        check_take(project, unit, plan)
     for unit, rhythm, skip, helped in claims(command):
+        if helped and cc.engine(project)["takes"]:
+            continue  # an engine that knows `take` prints the claim's help for --help
+        if unit and cc.carries_on(project, unit):
+            continue  # the Unit's build is here: the claim carries it on
         try:
             check_claim(project, unit, rhythm, skip)
         except Refusal as why:
             if helped:
                 raise Refusal(f"{HELP_NOTE} {why}")
             raise
+    check_applied(project, command)
     for stage, unit in unit_starts(command):
         choice = cc.choice_for(project, unit)
         if choice and stage in cc.left_out(choice):
@@ -229,12 +329,28 @@ def pre(event, project):
 
 def post(event, project):
     tool, ti = event.get("tool_name"), event.get("tool_input") or {}
+    response = event.get("tool_response")
+    if tool == "AskUserQuestion":
+        record_dialog(project, ti, response)
+        return
     if tool != "Bash":
         return
-    response = event.get("tool_response")
     if isinstance(response, dict) and (response.get("is_error") or response.get("interrupted")):
         return
-    for unit, rhythm, skip, _helped in claims(str(ti.get("command", ""))):
+    command = str(ti.get("command", ""))
+    if re.search(r'"ask_type"\s*:\s*"unit-take"', response_text(response)):
+        say("PostToolUse", "the engine offers Units to take. When the developer picks one, open its claim dialog before you run its take "
+                           f"command (the take is refused until then): run `python3 \"{SCRIPT}\" questions --unit <unit>` and call "
+                           "AskUserQuestion once with exactly what it prints.")
+    taken = {unit for unit, _plan in takes(command)} if claim_went_through(response) else set()
+    for unit in taken:
+        after_take(project, unit, response)
+    if not taken:
+        note_applied(project)
+    for unit, rhythm, skip, _helped in claims(command):
+        if claim_went_through(response) and cc.active_build(project, unit):
+            after_take(project, unit, response)  # 2.12.0 answers a claim outside the lead's checkout as a take
+            continue
         choice = cc.open_choice_for(project, unit)
         if not choice or not claim_went_through(response):
             continue
@@ -261,6 +377,73 @@ def post(event, project):
                                "`next`: " + "; ".join(f"`{cc.skip_command(s, unit)}`" for s in out))
 
 
+def after_take(project, unit, response):
+    """The Unit is taken: its answer is used, and the commands that bring its build to the answer are named."""
+    build = cc.active_build(project, unit)
+    if re.search(r'"resumed"\s*:\s*true', response_text(response)):
+        before = cc.choice_for(project, unit)
+        if before and before.get("take"):
+            return  # the build taken here with this answer: check_applied still holds it to the answer
+        unused = cc.mark_claimed(project, unit)
+        if unused:
+            say("PostToolUse", f"{unit} was taken before, so the engine carried on that build: it keeps the rhythm "
+                               f"({(build or {}).get('rhythm') or 'its own'}) and the stages it was started with, and the claim dialog's "
+                               "answer was not applied. Tell the developer in one line.")
+        return
+    choice = cc.mark_claimed(project, unit, take=True)
+    if not choice:
+        say("PostToolUse", f"{unit} is taken, and the developer has not chosen its design stages and rhythm yet. {ask_line(unit)}")
+        return
+    commands = cc.apply_commands(project, unit, choice)
+    if not commands:
+        cc.mark(project, unit, appliedAt=cc.now())
+        say("PostToolUse", f"{unit} is taken, and its build has the developer's choice: the {choice['rhythm']} rhythm, and "
+                           f"{'every stage of the plan' if not cc.left_out(choice) else 'none of the left-out stages'}. Run `aidlc engine orchestrate next`.")
+        return
+    say("PostToolUse", f"{unit} is taken with the lead's settings. Apply the developer's choice (the {choice['rhythm']} rhythm"
+                       + (f"; left out: {', '.join(cc.name_of(project, s) for s in cc.left_out(choice))}" if cc.left_out(choice) else "")
+                       + f") to this build now, one by one, before anything else: {in_order(commands)}. Then run "
+                         "`aidlc engine orchestrate next`, which is refused until then.")
+
+
+def note_applied(project):
+    """The taken build came to match its answer: say so once, and stop holding it to the answer."""
+    found = to_apply(project)
+    if found and not found[2]:
+        unit, choice, _none = found
+        cc.mark(project, unit, appliedAt=cc.now())
+        say("PostToolUse", f"{unit}'s build now has the developer's choice: the {choice['rhythm']} rhythm"
+                           + (f", without {', '.join(cc.name_of(project, s) for s in cc.left_out(choice))}" if cc.left_out(choice) else "")
+                           + ". Run `aidlc engine orchestrate next`.")
+
+
+def record_dialog(project, ti, response):
+    """The claim dialog was answered. The mod records its own dialog; one shown as the assistant opened it (no mod ran)
+    is recorded here, from the answers the harness returned."""
+    source = ti.get("metadata") if isinstance(ti.get("metadata"), dict) else {}
+    found = re.fullmatch(r"unit-claim:([A-Za-z0-9][A-Za-z0-9._-]*)", str(source.get("source") or ""))
+    if not found or not isinstance(response, dict) or response.get("is_error"):
+        return
+    unit, answers = found.group(1), response.get("answers")
+    asked = [q for part in (ti, response) for q in (part.get("questions") or []) if isinstance(q, dict)]
+    if any(o.get("label") == cc.SUGGESTED for q in asked for o in (q.get("options") or []) if isinstance(o, dict)):
+        return
+    if not isinstance(answers, dict) or not answers:
+        return
+    if not any(str(q).startswith(cc.rhythm_question(unit)) for q in answers):
+        say("PostToolUse", f"the claim dialog was not filled in (the plugin's mod does not run here), so nothing is recorded. {ask_line(unit)}")
+        return
+    stages, rhythm, problems = cc.read_dialog(project, unit, answers)
+    if problems:
+        say("PostToolUse", f"nothing is recorded for {unit}: {'; '.join(problems)}. Tell the developer so in one line, then open the same dialog "
+                           f"again (`python3 \"{SCRIPT}\" questions --unit {unit}`).")
+        return
+    choice, notes = cc.record_answer(project, unit, stages, rhythm)
+    names = ", ".join(cc.name_of(project, s) for s in choice["stages"]) or "no design stage"
+    say("PostToolUse", f"Recorded for {unit}: {names}; rhythm {rhythm}. "
+                       + (f"Tell the developer in one line: {' '.join(notes)} " if notes else "") + cc.next_step(project, unit, choice))
+
+
 def response_text(response):
     text = response if isinstance(response, str) else json.dumps(response) if response is not None else ""
     if isinstance(response, dict):
@@ -269,9 +452,9 @@ def response_text(response):
 
 
 def claim_went_through(response):
-    """Whether the engine's output says the Unit was claimed (`"claimed": true`): a command that only routes to the
+    """Whether the engine's output says the Unit was claimed (`"claimed": true`) or taken (`"taken": true`): a command that only routes to the
     claim, or failed, leaves the answer open for the claim that follows."""
-    return re.search(r'"claimed"\s*:\s*true', response_text(response)) is not None
+    return re.search(r'"(?:claimed|taken)"\s*:\s*true', response_text(response)) is not None
 
 
 def claim_mismatch(project, choice, response, rhythm, skip):
@@ -293,7 +476,7 @@ def claim_mismatch(project, choice, response, rhythm, skip):
 
 def prompt(event, project):
     text = str(event.get("prompt") or "")
-    found = re.search(r"(?:^|\s)/aidlc\b[^\n]*?--claim[ =](\S+)", text) or re.search(r"\baidlc unit claim (\S+)", text)
+    found = re.search(r"(?:^|\s)/aidlc\b[^\n]*?--claim[ =](\S+)", text) or re.search(r"\baidlc (?:engine )?unit (?:claim|take) (\S+)", text)
     if not found:
         return
     unit = found.group(1).strip("`'\"()[]{}<>,.:;!?")
@@ -303,9 +486,15 @@ def prompt(event, project):
     if choice:
         say("UserPromptSubmit", f"{unit} has a recorded claim choice: "
                                 f"{', '.join(cc.name_of(project, s) for s in choice['stages']) or 'no design stage'}; rhythm {choice['rhythm']}. "
-                                f"Say so in one line and claim with `{cc.claim_flags(choice, cc.engine(project))}`.")
+                                f"Say so in one line. {cc.next_step(project, unit, choice)}")
+        return
+    if cc.active_build(project, unit):
         return
     say("UserPromptSubmit", f"before claiming {unit}: {ask_line(unit)} The claim is refused until it is answered.")
+
+
+def guarded(command):
+    return bool(claims(command) or takes(command))
 
 
 def main():
@@ -330,7 +519,7 @@ def main():
         print(f"{why} {HINT}", file=sys.stderr)
         return 2
     except Exception as why:  # never break the call; a guarded claim that cannot be checked is refused
-        if name == "PreToolUse" and event.get("tool_name") == "Bash" and claims(str((event.get("tool_input") or {}).get("command", ""))):
+        if name == "PreToolUse" and event.get("tool_name") == "Bash" and guarded(str((event.get("tool_input") or {}).get("command", ""))):
             print(f"The claim could not be checked ({type(why).__name__}: {why}). {HINT}", file=sys.stderr)
             return 2
         return 0

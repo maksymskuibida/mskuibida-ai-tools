@@ -16,17 +16,19 @@ const RECOMMENDATION = JSON.stringify({
 
 type World = {
   opened: { question: string; options: string[] }[][]
+  described: string[]
   recorded: string[][]
   resolverSaw: string[]
 }
 
 // Stands for the engine beneath the plugin: the dialog (answering with `answers`), the session's folder, the
 // processes the plugin runs (the engine's help, claim_choice.py) and the two models.
-function world(on: On, answers: Record<string, string>[], resolver = '{}', graph?: { slug: string; name: string }[], recommendation = RECOMMENDATION): World {
-  const w: World = { opened: [], recorded: [], resolverSaw: [] }
+function world(on: On, answers: Record<string, string>[], resolver = '{}', graph?: { slug: string; name: string }[], recommendation = RECOMMENDATION, more: { modelFails?: boolean; next?: string } = {}): World {
+  const w: World = { opened: [], described: [], recorded: [], resolverSaw: [] }
   let round = 0
   on('tool.call', { tool: 'AskUserQuestion' }, (_, e) => {
     w.opened.push(e.questions.map(q => ({ question: q.question, options: q.options.map(o => o.label) })))
+    w.described.push(...e.questions.flatMap(q => q.options.map(o => o.description ?? '')))
 
     return { result: { questions: e.questions, answers: answers[round++] ?? {} } }
   })
@@ -53,12 +55,13 @@ function world(on: On, answers: Record<string, string>[], resolver = '{}', graph
       const all = ['functional-design', 'nfr-requirements', 'nfr-design', 'infrastructure-design']
       const out = all.filter(s => !kept.includes(s))
       const claimFlags = `--rhythm ${rhythm}` + (out.length ? ` --skip-stages ${out.join(',')}` : '')
-      yield { stream: 'stdout' as const, text: JSON.stringify({ choice: { stages: kept }, notes: [], claimFlags }) }
+      yield { stream: 'stdout' as const, text: JSON.stringify({ choice: { stages: kept }, notes: [], claimFlags, ...(more.next ? { next: more.next } : {}) }) }
       return { value: { code: 0, signal: null } }
     }
     return { value: { code: 1, signal: null } }
   })
   on('model.complete', (_, e) => {
+    if (more.modelFails) throw new Error('no model here')
     const prompt = String(e.prompt)
     if (e.model === 'claude-haiku-5-5') w.resolverSaw.push(prompt)
     const text = e.model === 'claude-haiku-5-5' ? resolver : recommendation
@@ -126,7 +129,7 @@ describe('the claim dialog', () => {
     expect(result.context?.join(' ')).toContain('Claim with `--rhythm per-stage --skip-stages nfr-requirements,nfr-design`')
   })
 
-  test('a refusal records nothing and asks for the same questions again', async ($, on) => {
+  test('a refusal records nothing and is shown in the question it is about when asked again', async ($, on) => {
     const w = world(
       on,
       [{ [STAGES_Q]: 'sfasd', [RHYTHM_Q]: 'unit-end' }, { [STAGES_Q]: 'All four stages', [RHYTHM_Q]: 'unit-end' }],
@@ -141,7 +144,9 @@ describe('the claim dialog', () => {
 
     await $.tool.call(placeholder(`unit-claim:${UNIT}`))
 
-    expect(w.opened[1]).toEqual(w.opened[0])
+    expect(w.opened[1]?.[0]?.question).toBe(`${STAGES_Q} Refused: invalid options: sfasd Suggestion: Functional Design`)
+    expect(w.opened[1]?.[0]?.options).toEqual(w.opened[0]?.[0]?.options)
+    expect(w.opened[1]?.[1]).toEqual(w.opened[0]?.[1])
     expect(w.recorded).toEqual([
       ['--unit', UNIT, '--stages', 'functional-design,nfr-requirements,nfr-design,infrastructure-design', '--rhythm', 'unit-end'],
     ])
@@ -180,5 +185,51 @@ describe('the claim dialog', () => {
 
     expect(w.opened[0]?.[0]?.options).toEqual(['Suggested stages', 'All two stages'])
     expect(w.recorded).toEqual([['--unit', UNIT, '--stages', 'functional-design,demo-assessment', '--rhythm', 'unit-end']])
+  })
+
+  // A client may draw nothing above the dialog (a cloud session): the questions carry all of it.
+  test('the reasons are in the option that takes the suggestion', async ($, on) => {
+    const w = world(on, [{}])
+
+    await $.tool.call(placeholder(`unit-claim:${UNIT}`))
+
+    expect(w.described[0]).toContain('Run: Functional Design (The calendar has its own rules).')
+    expect(w.described[0]).toContain('Skip: NFR Requirements (No new performance or security need);')
+  })
+
+  test('with no model the dialog is still answered by its options', async ($, on) => {
+    const w = world(on, [{ [STAGES_Q]: 'No design stages', [RHYTHM_Q]: 'unit-end' }], '{}', undefined, RECOMMENDATION, { modelFails: true })
+
+    await $.tool.call(placeholder(`unit-claim:${UNIT}`))
+
+    expect(w.opened[0]?.[0]?.options).toEqual(['All four stages', 'No design stages'])
+    expect(w.described[0]).toContain('No suggestion:')
+    expect(w.recorded).toEqual([['--unit', UNIT, '--stages', 'none', '--rhythm', 'unit-end']])
+  })
+
+  test('exact names typed under Other need no model', async ($, on) => {
+    const w = world(on, [{ [STAGES_Q]: 'nfr requirements, NFR Design', [RHYTHM_Q]: 'Unit-End' }], '{}', undefined, RECOMMENDATION, { modelFails: true })
+
+    await $.tool.call(placeholder(`unit-claim:${UNIT}`))
+
+    expect(w.recorded).toEqual([['--unit', UNIT, '--stages', 'nfr-requirements,nfr-design', '--rhythm', 'unit-end']])
+  })
+
+  test('a Unit with no stage left to choose is asked for its rhythm only', async ($, on) => {
+    const w = world(on, [{ [RHYTHM_Q]: 'per-stage' }], '{}', [])
+
+    await $.tool.call(placeholder(`unit-claim:${UNIT}`))
+
+    expect(w.opened).toEqual([[{ question: RHYTHM_Q, options: ['unit-end', 'per-stage'] }]])
+    expect(w.recorded).toEqual([['--unit', UNIT, '--stages', 'none', '--rhythm', 'per-stage']])
+  })
+
+  test("the recorded line says the script's next step, a take or a claim", async ($, on) => {
+    world(on, [{ [STAGES_Q]: 'All four stages', [RHYTHM_Q]: 'unit-end' }], '{}', undefined, RECOMMENDATION, { next: 'Now take it.' })
+
+    const result = await $.tool.call(placeholder(`unit-claim:${UNIT}`))
+
+    expect(result.context?.join(' ')).toContain('rhythm unit-end. Now take it.')
+    expect(result.context?.join(' ')).not.toContain('Claim with')
   })
 })

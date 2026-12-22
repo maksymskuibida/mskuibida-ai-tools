@@ -1,5 +1,21 @@
 # unit-claim changelog
 
+## 0.6.0
+
+Units that are taken: AI-DLC 2.12.0 (marketplace 1.77.0). Claims on older engines work as before.
+
+- **Before a take.** `aidlc engine unit take <unit>` is refused until the claim dialog is answered. The brief comes from the lead's
+  shared plan, and only the stages the plan gives its Units are offered. Carrying on a build that exists asks nothing.
+- **After a take.** A take accepts no rhythm or stage flag, so the hook names the engine commands that bring the Unit's build to
+  the answer, in the order the engine accepts, and refuses `orchestrate next` until the build matches. New
+  `claim_choice.py apply --unit`. A `unit claim` that the engine answers as a take is handled the same way.
+  The answer applied is the one the take was let through with, also when an older one was left open. `aidlc next` and
+  `aidlc continue` count as the engine's next step too, and options before the command (`aidlc --quiet unit take`) are read.
+- **A dialog without the mod.** The agent opens the dialog with the questions of the new `claim_choice.py questions --unit`; where
+  the mod does not run, the hook records the answers. Where it runs but nothing is drawn, the reasons are in the "Suggested
+  stages" option and a refusal is in its question. A model that cannot be reached no longer stops the dialog.
+- **Help.** On 2.12.0, `unit claim <unit> --help` only prints its usage, so it is no longer checked there.
+
 ## 0.5.2
 
 An answer given before an intent is active survives `aidlc engine intent switch` (marketplace 1.70.0).
