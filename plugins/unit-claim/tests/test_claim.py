@@ -653,7 +653,7 @@ class TestHooksJson(unittest.TestCase):
         hooks = config["hooks"]
         self.assertEqual(set(hooks), {"PreToolUse", "PostToolUse", "UserPromptSubmit"})
         self.assertEqual(hooks["PreToolUse"][0]["matcher"], "Bash|Write|Edit|MultiEdit")
-        self.assertEqual(hooks["PostToolUse"][0]["matcher"], "Bash")
+        self.assertEqual(hooks["PostToolUse"][0]["matcher"], "Bash|AskUserQuestion")
         for entries in hooks.values():
             self.assertIn("claim_guard.py", entries[0]["hooks"][0]["command"])
 

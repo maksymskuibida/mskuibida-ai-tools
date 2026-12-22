@@ -21,11 +21,17 @@ The order, for the session that opens a gate:
     assistant written after the write carries it, every AskUserQuestion is refused, and a turn that ends with the link
     never sent is blocked once (Stop). A plan written again needs its link again.
 
-Under the unit-end rhythm (the Unit's claim, `aidlc/.aidlc-unit-scope.json`, says `gate_rhythm: "unit-end"`, or the
-directive carries `unit_gate: "unit-end"`) a Unit has two pages instead of one per stage: the plan page at the Code
+Under the unit-end rhythm (scripts/unit_rhythm.py: the Unit's claim stamp says `gate_rhythm: "unit-end"`, or the active
+record is a taken Unit's build, AI-DLC 2.12.0, with Construction Iteration `unit-major` and Construction Checkpoints
+`enabled`; or the directive carries `unit_gate: "unit-end"`) a Unit has two pages instead of one per stage: the plan page at the Code
 Generation plan approval and the unit-end page at the Unit's one gate. Both are `bundles/<id>` rows built by
 `scripts/unit_bundle.py`, and the same order holds with them in place of the `gates` row: the question and the closing
 report wait for the row of the right page, and the link goes in the text before the question. Per-stage gates are unchanged.
+
+A taken Unit's end gate is the engine's Construction checkpoint, not a stage report: `aidlc engine bolt checkpoint --action ask
+--unit <u> --kind unit` opens it, `--action approve` or `--action reject` with the person's answer closes it, and both wait
+for the unit-end page as the reports do. An approval the engine gives itself (no question was opened and the command carries
+no `--user-input`) needs no page. The checkpoint's earlier question about the verification command (header Verification) is no gate.
 
 The plan approval is also opened by the engine's own ask: when the active directive is an `ask` with `ask_type:
 "plan-approval"` (what `aidlc engine orchestrate next` returns once the plan is written), the gate is open for that Unit
@@ -85,6 +91,7 @@ sys.path.insert(0, os.path.join(PLUGIN_ROOT, "scripts"))
 import judgment  # noqa: E402  (the agent's evaluation of the stage: a gates/ row without it is refused)
 import aidlc_links  # noqa: E402  (the registry of the pages published for each stage: the project panel lists them)
 import stage_graph  # noqa: E402  (the per-Unit stages of the project's stage graph: a Unit's last stage)
+import unit_rhythm as unit_of_checkout  # noqa: E402  (the Unit this checkout builds and its rhythm: a take or a claim)
 import map_bundle  # noqa: E402  (the project maps a gate needs: the guard asks the records whether the map is current)
 STALE_DAYS = 14  # another session's state file untouched for this long is removed when a state is saved
 GATE_LABELS = {"approve", "approve plan", "accept as-is"}
@@ -353,8 +360,8 @@ def make_key(stage, unit):
 def unit_rhythm(project, unit, stage=UNIT_END_STAGE):
     """"unit-end" when the gate in hand is a Unit's under the unit-end rhythm, else "per-stage". Only the Code
     Generation plan approval and the gate of the Unit's last stage (Code Generation, or the last custom per-Unit stage
-    the stage graph puts after it) are the Unit's two pages: the claim's scope stamp (aidlc/.aidlc-unit-scope.json,
-    written by `aidlc unit claim`) names the Unit and its rhythm. A gate of any other stage is unit-end only when the
+    the stage graph puts after it) are the Unit's two pages: the taken build's own state, or the claim's stamp, names the
+    Unit and its rhythm (scripts/unit_rhythm.py). A gate of any other stage is unit-end only when the
     active directive says so for that stage (`unit_gate: "unit-end"`)."""
     if not unit:
         return "per-stage"
@@ -364,14 +371,8 @@ def unit_rhythm(project, unit, stage=UNIT_END_STAGE):
         return "unit-end" if directive_unit_gate(project, stage, unit) else "per-stage"
     if directive_unit_gate(project, stage, unit):
         return "unit-end"
-    try:
-        with open(os.path.join(project, "aidlc", ".aidlc-unit-scope.json"), encoding="utf-8") as f:
-            stamp = json.load(f)
-        if isinstance(stamp, dict) and stamp.get("unit") == unit and stamp.get("gate_rhythm") == "unit-end":
-            return "unit-end"
-    except (OSError, ValueError):
-        pass
-    return "per-stage"
+    here = unit_of_checkout.unit_here(project)
+    return here[1] if here and here[0] == unit else "per-stage"
 
 
 def directive_unit_gate(project, stage, unit):
@@ -571,6 +572,9 @@ def from_tokens(seg):
         elif triple == ["engine", "log", "answer"]:
             calls.append({"kind": "answer", "stage": opts.get("stage"), "checkpoint": opts.get("checkpoint"),
                           "unit": opts.get("unit"), "details": opts.get("details")})
+        elif triple == ["engine", "bolt", "checkpoint"] and opts.get("kind") in (None, "unit"):
+            calls.append({"kind": "checkpoint", "action": opts.get("action"), "unit": opts.get("unit"),
+                          "answered": "user-input" in opts})
     return calls
 
 
@@ -587,9 +591,13 @@ def regex_calls(command):
         return found.group(1) if found else None
 
     calls = []
-    for m in re.finditer(r"aidlc\S*\s+engine\s+(orchestrate\s+report|log\s+decision)\b([^;&|\n]*)", command):
+    for m in re.finditer(r"aidlc\S*\s+engine\s+(orchestrate\s+report|log\s+decision|bolt\s+checkpoint)\b([^;&|\n]*)", command):
         rest = m.group(2)
-        if m.group(1).startswith("orchestrate"):
+        if m.group(1).startswith("bolt"):
+            if grab("kind", rest) in (None, "unit"):
+                calls.append({"kind": "checkpoint", "action": grab("action", rest), "unit": grab("unit", rest),
+                              "answered": "--user-input" in rest})
+        elif m.group(1).startswith("orchestrate"):
             calls.append({"kind": "report", "stage": grab("stage", rest), "result": grab("result", rest),
                           "unit": grab("unit", rest)})
         else:
@@ -627,6 +635,13 @@ def names_pull_request(text):
     return bool(re.search(r"(?<![\w/.#&-])#\d+(?![\w-])|[\w.-]+/[\w.-]+#\d+(?![\w-])", text))
 
 
+def is_command_question(question):
+    """The checkpoint protocol's question about the command that verifies each Unit (Approve / Request Changes under the
+    header Verification). It is asked before the Unit is verified and approves no work, so it needs no page."""
+    return norm(question.get("header", "")) == "verification" \
+        and "command to verify" in str(question.get("question", "")).lower()
+
+
 def is_gate(question):
     """An AI-DLC Approval question: header Approval, an approving option, and no pull request named in it."""
     if norm(question.get("header", "")) != "approval" or not labels(question) & GATE_LABELS:
@@ -639,6 +654,8 @@ def gate_questions(state, questions):
     approve (Approve Plan, Approve, Accept as-is) that names no pull request, whatever its header."""
     found = []
     for q in questions:
+        if is_command_question(q):
+            continue
         if is_gate(q) or (state["pending"] and labels(q) & GATE_LABELS and not names_pull_request(str(q.get("question", "")))):
             found.append(q)
     return found
@@ -883,7 +900,7 @@ def wrong_flow_message(doc_id, stage, unit):
                 "row in the \"AI-DLC unit approvals\" artifact, built by unit_bundle.py, not a `gates/` row of gate_bundle.py "
                 f"in the \"AI-DLC approval gates\" artifact. Nothing was written. Run the plan-page flow: "
                 f"{publish_instruction(stage, unit, 'plan')}")
-    return (f"gates/{doc_id} is the wrong page: {unit} was claimed with the unit-end rhythm, so its {stage} plan approval and "
+    return (f"gates/{doc_id} is the wrong page: {unit} has the unit-end rhythm, so its {stage} plan approval and "
             "its unit-end gate are `bundles/<id>` rows in the \"AI-DLC unit approvals\" artifact, built by unit_bundle.py, not "
             f"`gates/` rows of gate_bundle.py in the \"AI-DLC approval gates\" artifact. Nothing was written. Run the unit-end "
             f"flow: {publish_instruction(stage, unit, 'plan')} (page `unit-end` at the unit-end gate)")
@@ -895,7 +912,7 @@ def wrong_flow_refusal(doc_id, stage, unit):
                        "approval is a `bundles/<id>` row in the \"AI-DLC unit approvals\" artifact, built by unit_bundle.py "
                        "(`--unit intent`), not a `gates/` row in the \"AI-DLC approval gates\" artifact. Nothing was written.",
                        publish_steps(stage, unit, "plan"), published_check("plan"))
-    return Refusal(f"the write to gates/{doc_id}, because it is the wrong page: {unit} was claimed with the unit-end rhythm, so "
+    return Refusal(f"the write to gates/{doc_id}, because it is the wrong page: {unit} has the unit-end rhythm, so "
                    f"its {stage} plan approval and its unit-end gate are `bundles/<id>` rows in the \"AI-DLC unit approvals\" "
                    "artifact, built by unit_bundle.py, not `gates/` rows in the \"AI-DLC approval gates\" artifact. Nothing "
                    "was written.",
@@ -1217,7 +1234,7 @@ ANY_PAGE_LINK = r"https?://claude\.ai/(?:code/)?artifact/[A-Za-z0-9_-]+"
 def is_approval_question(question):
     """An AI-DLC Approval or unit-end question: its header is Approval or Unit-end, or its options offer Approve and
     Request Changes. A question that names a pull request is some other approval."""
-    if names_pull_request(str(question.get("question", ""))):
+    if names_pull_request(str(question.get("question", ""))) or is_command_question(question):
         return False
     ls = labels(question)
     return norm(question.get("header", "")) in APPROVAL_HEADERS or ("approve" in ls and "request changes" in ls) \
@@ -1518,6 +1535,26 @@ def guard_report(state, project, call):
         require_published(state, project, stage, unit, opened, f"`aidlc engine orchestrate report --result {call['result']}`")
 
 
+def checkpoint_target(project, call):
+    """(stage, unit) of the Unit whose end gate this checkpoint command is about, or (None, None) when it is not a
+    Unit under the unit-end rhythm: any other checkpoint keeps the engine's own flow."""
+    unit = call.get("unit") or claimed_unit(project)
+    stage = unit_gate_stage(project)
+    return (stage, unit) if unit and unit_rhythm(project, unit, stage) == "unit-end" else (None, None)
+
+
+def guard_checkpoint(state, project, call):
+    """The person's answer to a taken Unit's end gate is recorded only for a page they could read."""
+    stage, unit = checkpoint_target(project, call)
+    if not stage:
+        return
+    pending = state["pending"]
+    open_here = bool(pending and pending.get("kind") == "gate" and pending.get("unit") == unit)
+    if open_here or call["answered"]:
+        require_published(state, project, stage, unit, pending.get("opened_at") if open_here else None,
+                          f"`aidlc engine bolt checkpoint --action {call['action']}`")
+
+
 def pre(event, project):
     tool, ti = event.get("tool_name"), event.get("tool_input") or {}
     if tool == "ArtifactData":
@@ -1567,7 +1604,13 @@ def pre(event, project):
         return
     if tool == "Bash":
         command = ti.get("command", "")
-        closing = [c for c in engine_calls(command) if c["kind"] == "report" and c["result"] in CLOSING]
+        calls = engine_calls(command)
+        closing = [c for c in calls if c["kind"] == "report" and c["result"] in CLOSING]
+        answers = [c for c in calls if c["kind"] == "checkpoint" and c["action"] in ("approve", "reject")]
+        if answers:
+            state = load(event)
+            for call in answers:
+                guard_checkpoint(state, project, call)
         if closing or "review-brief" in command:
             state = load(event)
             sync_pending(state, project)
@@ -1644,6 +1687,9 @@ def record_bash(event, project, state, tool_input):
                 state["pending"] = None
                 changed = True
             continue
+        if call["kind"] == "checkpoint":
+            changed = record_checkpoint(event, project, state, call) or changed
+            continue
         if call["kind"] == "decision":
             if call.get("checkpoint") != "plan-approval":
                 continue
@@ -1684,6 +1730,25 @@ def record_bash(event, project, state, tool_input):
                 state["pending"] = None
                 changed = True
     return changed
+
+
+def record_checkpoint(event, project, state, call):
+    """A taken Unit's end gate opened (`ask`) or answered (`approve`, `reject`). True when the state changed."""
+    stage, unit = checkpoint_target(project, call)
+    response = event.get("tool_response")
+    said = " ".join(str(response.get(k) or "") for k in ("stdout", "stderr")) if isinstance(response, dict) else flat(response)
+    if not stage or engine_refused(response) or re.match(r'\s*\{\s*"error"\s*:', said):  # its answer to a good one holds a null "error" deeper in
+        return False
+    if call["action"] == "ask":
+        state["pending"] = {"stage": stage, "unit": unit, "opened_at": time.time(), "kind": "gate", "rhythm": "unit-end"}
+        say("PostToolUse", f"the unit-end gate for {unit} is open. Before the engine's question (\"... Approve this completed "
+                           f"{unit}?\"): {publish_instruction(stage, unit, 'unit-end')}.")
+        return True
+    pending = state["pending"]
+    if call["action"] in ("approve", "reject") and pending and pending.get("unit") == unit:
+        state["pending"] = None
+        return True
+    return False
 
 
 SESSION = [""]  # the session id of the call in hand, for the registry's entries
@@ -1796,13 +1861,9 @@ def stamp_epoch(stamp):
 
 
 def claimed_unit(project):
-    """The Unit the checkout's claim names (aidlc/.aidlc-unit-scope.json), or None."""
-    try:
-        with open(os.path.join(project, "aidlc", ".aidlc-unit-scope.json"), encoding="utf-8") as f:
-            unit = json.load(f).get("unit")
-    except (OSError, ValueError, AttributeError):
-        return None
-    return unit.strip() if isinstance(unit, str) and unit.strip() else None
+    """The Unit this checkout builds, taken or claimed, or None."""
+    here = unit_of_checkout.unit_here(project)
+    return here[0] if here else None
 
 
 def record_bundle(state, project, intent, doc_id, url):

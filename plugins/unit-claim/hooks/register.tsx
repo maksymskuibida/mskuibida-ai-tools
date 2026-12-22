@@ -5,9 +5,14 @@ import type { EngineInterface, Register } from 'claude-code'
 // in its two questions (Stages, Rhythm), draws its stage recommendation above them, resolves what the developer typed
 // under Other, and records the answer with claim_choice.py. A refusal is drawn above the same questions, asked again.
 // claim_guard.py refuses the claim until an answer is recorded.
+//
+// The drawing is an extra: a client may not show it (a cloud session). So the questions stand alone: the reasons are in
+// the first option's description, a refusal is in the question it is about, and a model that cannot be reached leaves a
+// dialog that is still answered by its options or by exact names. Where this module does not run at all, the agent's own
+// questions (`claim_choice.py questions`) are answered and claim_guard.py records them.
 
 const SOURCE = /^unit-claim:([A-Za-z0-9][A-Za-z0-9._-]*)$/
-const STAGES_LINE = /^Which design stages run for `([^`]+)`\?$/
+const DIALOG_LINE = /^Which (?:design stages run|approval rhythm) for `([^`]+)`\?/
 
 // The per-Unit stages a claim can leave out come from the project's stage graph (`claim_choice.py stages`), its own
 // stages among them; these four are used when the script cannot say.
@@ -19,8 +24,9 @@ const FALLBACK_STAGES: Stage[] = [
   { slug: 'infrastructure-design', name: 'Infrastructure Design' },
 ]
 const COUNTS = ['no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten']
-const SUGGESTED = 'Suggested stages'
-const allLabel = (stages: Stage[]) => `All ${COUNTS[stages.length] ?? stages.length} stages`
+const SUGGESTED = 'Suggested stages' // claim_guard.py knows this module's dialog by it
+const NO_STAGES = 'No design stages'
+const allLabel = (stages: Stage[]) => (stages.length === 1 ? stages[0]!.name : `All ${COUNTS[stages.length] ?? stages.length} stages`)
 const namesOf = (stages: Stage[]) => stages.map(s => s.name)
 // What each rhythm the plugin knows means; one the engine adds later is offered with its name alone.
 const RHYTHM_NOTES: Record<string, string> = {
@@ -31,7 +37,7 @@ const RHYTHM_NOTES: Record<string, string> = {
 type Advice = { stage: string; why: string }
 type Recommendation = { run: Advice[]; skip: Advice[] } | { error: string }
 type Resolved = { ok: string[] } | { refused: string; suggestion?: string }
-type Refusal = { refused: string; suggestion?: string }
+type Refusal = { refused: string; suggestion?: string; about?: 'stages' | 'rhythm' }
 type Claim = { recommendation: Recommendation; rhythms: string[]; stages: Stage[]; refusals: Refusal[] }
 
 // Per Unit, while its dialog is open or asked again: the recommendation and the engine's rhythms are read once.
@@ -72,10 +78,11 @@ async function rhythmsOf($: EngineInterface, cwd: string): Promise<string[]> {
   return (found.length >= 2 ? found : Object.keys(RHYTHM_NOTES)).sort((a, b) => Number(b === 'unit-end') - Number(a === 'unit-end'))
 }
 
-/** The stages a claim can leave out, read from the project's stage graph by `claim_choice.py stages`. */
-async function stagesOf($: EngineInterface, cwd: string): Promise<Stage[]> {
+/** The stages a claim of the Unit can leave out, read by `claim_choice.py stages`: the project's stage graph, held to the
+ *  lead's plan for a Unit that is taken (none, when the plan starts its Units at the code). */
+async function stagesOf($: EngineInterface, cwd: string, unit: string): Promise<Stage[]> {
   const script = `${$.plugin.root}/scripts/claim_choice.py`
-  const got = await run($, ['python3', script, 'stages'], cwd).catch(() => ({ code: 1, out: '', err: '' }))
+  const got = await run($, ['python3', script, 'stages', '--unit', unit], cwd).catch(() => ({ code: 1, out: '', err: '' }))
   let list: unknown
   try {
     list = JSON.parse(got.out)
@@ -86,7 +93,29 @@ async function stagesOf($: EngineInterface, cwd: string): Promise<Stage[]> {
     (s): s is Stage => !!s && typeof s.slug === 'string' && typeof s.name === 'string',
   )
 
-  return stages.length ? stages : FALLBACK_STAGES
+  return stages.length || (Array.isArray(list) && !list.length) ? stages : FALLBACK_STAGES
+}
+
+/** A model call that never throws: a session that cannot reach the model still gets its dialog. */
+async function complete($: EngineInterface, request: Parameters<EngineInterface['model']['complete']>[0]) {
+  return $.model.complete(request).catch(why => ({ isAnswered: false as const, reason: String(why), text: '' }))
+}
+
+const plain = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+
+/** What was typed, when it is exact names (or "none"): no model is needed to read it. */
+function typedExactly(stages: string | undefined, rhythm: string | undefined, rhythms: string[], known: Stage[]) {
+  const out: { stages?: Resolved; rhythm?: Resolved } = {}
+  if (stages !== undefined) {
+    const parts = stages.split(/[,;\n]/).map(plain).filter(Boolean)
+    const found = parts.map(part => known.find(s => plain(s.name) === part || plain(s.slug) === part)?.name)
+    if (/^(none|no( design)? stages?)$/.test(plain(stages))) out.stages = { ok: [] }
+    else if (parts.length && found.every(Boolean) && new Set(found).size === found.length) out.stages = { ok: found as string[] }
+  }
+  const pace = rhythm === undefined ? undefined : rhythms.find(r => plain(r) === plain(rhythm))
+  if (pace) out.rhythm = { ok: [pace] }
+
+  return out
 }
 
 async function recommend(
@@ -96,10 +125,11 @@ async function recommend(
   cwd: string,
   stages: Stage[],
 ): Promise<Recommendation> {
+  if (!stages.length) return { run: [], skip: [] }
   const script = `${$.plugin.root}/scripts/claim_choice.py`
   const brief = await run($, ['python3', script, 'brief', '--unit', unit], cwd).catch(why => ({ code: 1, out: '', err: String(why) }))
   if (brief.code !== 0) return { error: `the Unit's brief could not be read (${brief.err.trim() || 'no output'})` }
-  const reply = await $.model.complete({
+  const reply = await complete($, {
     model,
     maxTokens: 1200,
     system:
@@ -154,10 +184,17 @@ async function resolve(
   rhythms: string[],
   known: Stage[],
 ): Promise<{ stages?: Resolved; rhythm?: Resolved }> {
-  const failed: Resolved = { refused: 'Refused: the typed answer could not be resolved; please answer again.' }
-  const reply = await $.model.complete({ model, prompt: resolverPrompt(stages, rhythm, rhythms, known), maxTokens: 400 })
+  const exact = typedExactly(stages, rhythm, rhythms, known)
+  if (exact.stages) stages = undefined
+  if (exact.rhythm) rhythm = undefined
+  if (stages === undefined && rhythm === undefined) return exact
+  const failed: Resolved = {
+    refused: 'Refused: the typed answer could not be resolved; please answer again.',
+    suggestion: `Pick an option, or type the exact names: ${[...namesOf(known), ...rhythms].join(', ')}.`,
+  }
+  const reply = await complete($, { model, prompt: resolverPrompt(stages, rhythm, rhythms, known), maxTokens: 400 })
   const json = reply.isAnswered ? (jsonOf(reply.text) as { stages?: Resolved; rhythm?: Resolved } | undefined) : undefined
-  const out: { stages?: Resolved; rhythm?: Resolved } = {}
+  const out: { stages?: Resolved; rhythm?: Resolved } = { ...exact }
   if (stages !== undefined) {
     const s = json?.stages ?? failed
     // The resolver is held to the project's stages.
@@ -175,22 +212,41 @@ async function resolve(
   return out
 }
 
+/** The recommendation in one paragraph, for the option that takes it: a client that draws nothing above still shows it. */
+function inShort(rec: { run: Advice[]; skip: Advice[] }): string {
+  const list = (title: string, items: Advice[]) =>
+    items.length ? [`${title}: ${items.map(a => `${a.stage} (${a.why.replace(/[.\s]+$/, '')})`).join('; ')}.`] : []
+
+  return [...(rec.run.length ? list('Run', rec.run) : ['No design stage.']), ...list('Skip', rec.skip)].join(' ')
+}
+
+/** A question with the refusal of its last answer after it, so the refusal is read where nothing is drawn above. */
+function withRefusal(question: string, claim: Claim, about: 'stages' | 'rhythm'): string {
+  const refused = claim.refusals.filter(r => r.about === about)
+
+  return [question, ...refused.map(r => r.refused + (r.suggestion ? ` Suggestion: ${r.suggestion}` : ''))].join(' ')
+}
+
 function questions(unit: string, claim: Claim) {
   const rec = claim.recommendation
-  const suggested = 'run' in rec ? rec.run.map(a => a.stage) : []
+  const all = { label: allLabel(claim.stages), description: namesOf(claim.stages).join(', ') }
 
   return [
+    ...(claim.stages.length
+      ? [
+          {
+            question: withRefusal(stagesQuestion(unit), claim, 'stages'),
+            header: 'Stages',
+            multiSelect: false,
+            options:
+              'run' in rec
+                ? [{ label: SUGGESTED, description: inShort(rec) }, all]
+                : [{ ...all, description: `${all.description}. No suggestion: ${rec.error}` }, { label: NO_STAGES, description: 'Start at the code plan' }],
+          },
+        ]
+      : []),
     {
-      question: stagesQuestion(unit),
-      header: 'Stages',
-      multiSelect: false,
-      options: [
-        { label: SUGGESTED, description: 'run' in rec ? suggested.join(', ') || 'No design stage' : `No suggestion: ${rec.error}` },
-        { label: allLabel(claim.stages), description: namesOf(claim.stages).join(', ') },
-      ],
-    },
-    {
-      question: rhythmQuestion(unit),
+      question: withRefusal(rhythmQuestion(unit), claim, 'rhythm'),
       header: 'Rhythm',
       multiSelect: false,
       options: claim.rhythms.slice(0, 4).map(r => ({ label: r, description: RHYTHM_NOTES[r] ?? `The engine's ${r} rhythm` })),
@@ -214,22 +270,26 @@ async function settle(
   cwd: string,
 ): Promise<string> {
   const rec = claim.recommendation
-  const pick = answers[stagesQuestion(unit)] ?? ''
-  const pace = answers[rhythmQuestion(unit)] ?? ''
+  const answerTo = (question: string) => Object.entries(answers).find(([q]) => q.startsWith(question))?.[1] ?? ''
+  const pick = claim.stages.length ? answerTo(stagesQuestion(unit)) : NO_STAGES
+  const pace = answerTo(rhythmQuestion(unit))
   const ALL = allLabel(claim.stages)
-  const typedStages = pick === SUGGESTED || pick === ALL ? undefined : pick
+  const typedStages = pick === SUGGESTED || pick === ALL || pick === NO_STAGES ? undefined : pick
   const typedRhythm = claim.rhythms.includes(pace) ? undefined : pace
   const got =
     typedStages === undefined && typedRhythm === undefined ? {} : await resolve($, model, typedStages, typedRhythm, claim.rhythms, claim.stages)
 
-  claim.refusals = [got.stages, got.rhythm].filter((r): r is Refusal => !!r && 'refused' in r)
+  claim.refusals = [
+    ...(got.stages && 'refused' in got.stages ? [{ ...got.stages, about: 'stages' as const }] : []),
+    ...(got.rhythm && 'refused' in got.rhythm ? [{ ...got.rhythm, about: 'rhythm' as const }] : []),
+  ]
   if (pick === SUGGESTED && 'error' in rec) {
-    claim.refusals.unshift({ refused: 'Refused: there is no suggestion to take.', suggestion: `Pick "${ALL}" or type the stages.` })
+    claim.refusals.unshift({ refused: 'Refused: there is no suggestion to take.', suggestion: `Pick "${ALL}" or type the stages.`, about: 'stages' })
   }
   if (claim.refusals.length) {
     return (
       `${claim.refusals.map(r => r.refused).join(' ')} Call AskUserQuestion again exactly as before (metadata ` +
-      `{"source": "unit-claim:${unit}"}, the same placeholder); the mod shows the refusal above the same questions. ` +
+      `{"source": "unit-claim:${unit}"}, the same questions); the mod shows the refusal with them. ` +
       'Say nothing else.'
     )
   }
@@ -251,17 +311,19 @@ async function settle(
     return `The answer could not be recorded (${recorded.err.trim() || 'no output'}). Tell the developer in one line; do not claim.`
   }
   claims.delete(unit)
-  const { choice, notes, claimFlags } = (jsonOf(recorded.out) ?? {}) as {
+  const { choice, notes, claimFlags, next } = (jsonOf(recorded.out) ?? {}) as {
     choice?: { stages: string[] }
     notes?: string[]
     claimFlags?: string
+    next?: string
   }
   const chosen = claim.stages.filter(s => choice?.stages.includes(s.slug)).map(s => s.name)
 
   return (
     `Recorded for ${unit}: ${chosen.join(', ') || 'no design stage'}; rhythm ${rhythm}. ` +
     (notes?.length ? `Tell the developer in one line: ${notes.join(' ')} ` : '') +
-    `Claim with \`${claimFlags || `--rhythm ${rhythm}`}\` added to the engine's claim command.`
+    // The script says how the choice reaches the Unit: flags on a claim, commands after a take.
+    (next || `Claim with \`${claimFlags || `--rhythm ${rhythm}`}\` added to the engine's claim command.`)
   )
 }
 
@@ -277,7 +339,7 @@ export const register: Register = (on, options) => {
     try {
       cwd = await $.session.cwd()
       if (!claim) {
-        const [stages, rhythms] = await Promise.all([stagesOf($, cwd), rhythmsOf($, cwd)])
+        const [stages, rhythms] = await Promise.all([stagesOf($, cwd, unit), rhythmsOf($, cwd)])
         const recommendation = await recommend($, recommendModel, unit, cwd, stages)
         claim = { recommendation, rhythms, stages, refusals: [] }
         claims.set(unit, claim)
@@ -298,7 +360,7 @@ export const register: Register = (on, options) => {
   on('ui.render', { component: 'AskUserQuestion' }, async ($, e, next) => {
     const engine = await next(e)
     const first = e.props.questions[0] as { question?: string } | undefined
-    const claim = claims.get(STAGES_LINE.exec(first?.question ?? '')?.[1] ?? '')
+    const claim = claims.get(DIALOG_LINE.exec(first?.question ?? '')?.[1] ?? '')
     if (!claim) return engine
 
     const els = $.ui.resolve(e)
