@@ -31,7 +31,7 @@ class OnlyInTheCloud(GuardCase):
     def test_done_is_refused_in_every_form_of_a_write(self):
         path, done = f"forms/{FORM_ID}", {"status": "done"}
         for tool, ti in (("db_write", {"ops": [{"op": "update", "path": path, "data": done}]}),
-                         ("db_write", {"ops": [{"type": "patch", "path": path, "fields": done}]}),
+                         ("db_write", {"ops": [{"op": "merge", "path": path, "data": done, "ifVersion": 2}]}),
                          ("db_write", {"ops": [{"strange": path, "to": "done"}]}),
                          ("db_write_files", {"files": [{"path": path, "file_path": "/nonexistent/row.json"}]}),
                          ("db_str_replace", {"path": path, "field": "status", "old_str": "open", "new_str": "done"})):
@@ -41,7 +41,7 @@ class OnlyInTheCloud(GuardCase):
     def test_the_link_is_the_pages_address_once_known(self):
         write = {"slug": "forms", "ops": [{"op": "set", "path": f"forms/{FORM_ID}", "data": {"status": "open"}}]}
         self.h.post(P + "db_write", write, cloud_events.result({"ok": True}))
-        read = (P + "db_get", {"slug": "forms", "path": f"forms/{FORM_ID}"}, cloud_events.result({"data": {"status": "open"}}))
+        read = (P + "db_get", {"slug": "forms", "path": f"forms/{FORM_ID}"}, cloud_events.read_result([{"status": "open"}], exists=True))
         self.assertIn(f"<artifact url>#{FORM_ID}", context(self.h.post(*read)[1]))
 
 

@@ -8,7 +8,9 @@ Claude cloud sessions (marketplace 1.78.0). Templates changed: none; new script:
   The guard now reads both, in its events and in the transcript, so a page published in the cloud opens its gate and a refused write is
   refused there too. On a computer nothing changes.
 - **The page's link in the cloud.** A cloud write names its page by a slug. The web address is taken from the results of
-  `list_artifacts` and `publish_version`; while none was seen, any web address with the row's id counts as the link.
+  `list_artifacts` and of a publish; while none was seen, any web address with the row's id counts as the link.
+- **Two commands for the agent in the cloud**: `artifact_tools.py files` turns a `writes.json` into calls of `db_write_files`, and
+  `artifact_tools.py page` makes a template the whole page `publish_files` needs.
 - **The skill and the guard's notes** say which cloud tool stands for which desktop one.
 
 ## 1.41.0

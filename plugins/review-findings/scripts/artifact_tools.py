@@ -10,35 +10,38 @@ tool as the event the desktop tool would have made, and returns every other even
     db_str_replace                        ArtifactData str_replace
     publish_*, list_artifacts, the rest   Artifact
 
-A cloud tool names a row by its path (`gates/<id>`) and the page by a `slug`, and only some results carry the page's web
-address, which is what the developer opens. So `desktop` remembers the address of each slug it sees in a result
-(`<data>/cloud-addresses.json`), and a row write gets the address its slug has there, or "" while none was seen.
+A cloud tool names a row by its path (`gates/<id>`) and the page by its `slug`, a UUID that is not in the page's web address,
+which is what the developer opens. `list_artifacts`, `get_artifact` and a publish give both, so `desktop` remembers the address of
+each slug it sees in a result (`<data>/cloud-addresses.json`), and a row write gets the address its slug has there, or "" while
+none was seen.
 
-The parameter names are the ones a cloud session listed. The inside of `ops` and `files` and the shape of the results were
-not documented, so they are read in every likely form. A write that cannot be read never looks like an empty one: its
-document is given as a file that does not exist, which every guard treats as unknown.
+The calls are read as the tools' own schemas describe them, and the results as a cloud session showed them. The result of a write
+or a publish was never seen: of a publish it is only documented that it carries `slug`, `version` and `url`. A write that cannot be
+read never looks like an empty one: its document is given as a file that does not exist, which every guard treats as unknown.
+
+Command line, for the agent in a cloud session:
+
+    artifact_tools.py files <writes.json>            the `files` of db_write_files for a writes.json, a list per call
+    artifact_tools.py page <template.html> --out <dir>   the template as a whole page, <dir>/index.html, for publish_files
 
 This file is shared: the canonical copy is shared/artifact-tools/artifact_tools.py in mskuibida-ai-tools, copied into each
 plugin by scripts/sync-shared.py. Edit it there. Standard library only.
 """
 
+import argparse
 import json
 import os
 import re
+import sys
 import tempfile
+from urllib.parse import unquote
 
 CLOUD = re.compile(r"^mcp__claude-artifacts__([A-Za-z_]+)$")
 ADDRESS = re.compile(r"https?://[^\s\"'\\<>()\[\]#`]*/artifacts?/[A-Za-z0-9_-]+")
 UNREADABLE = "(this write could not be read)"
 ROW = re.compile(r"\b(gates|bundles|plans|maps|forms)/([A-Za-z0-9][A-Za-z0-9._-]*)(?![A-Za-z0-9._/-])")
-OPS = {"set": "set", "put": "set", "create": "set", "upsert": "set", "replace": "set", "write": "set", "add": "set", "insert": "set",
-       "update": "update", "merge": "update", "patch": "update", "delete": "delete", "remove": "delete",
-       "str_replace": "str_replace", "strreplace": "str_replace"}
-OP_KEYS = ("op", "type", "action", "kind", "method", "mode")
-PATH_KEYS = ("path", "doc_path", "docPath", "ref", "key", "doc", "document_path", "target")
-ID_KEYS = ("doc_id", "docId", "id")
-DATA_KEYS = ("data", "value", "fields", "content", "document", "doc", "body", "json")
-FILE_KEYS = ("file_path", "filePath", "file", "local_path", "localPath", "source", "src", "from")
+OPS = {"set": "set", "merge": "update", "update": "update", "delete": "delete"}
+CALL_WRITES, CALL_BYTES = 50, 900 * 1024  # db_write_files takes 50 files and 960 KiB of documents a call
 
 
 def data_dir():
@@ -46,9 +49,10 @@ def data_dir():
 
 
 HELP = ("(This is a cloud session: `ArtifactData` and `Artifact` are the `mcp__claude-artifacts__` tools here. ArtifactData batch is "
-        "`db_write`, or `db_write_files` for entries with a `file_path`; get is `db_get`; update is an update op of `db_write`. A row is "
-        "named by its path, `<collection>/<doc_id>`, and the page by its `slug`. Artifact list is `list_artifacts`, publish is "
-        "`publish_version`. `<artifact url>` is the page's web address as those two give it, never the slug alone.)")
+        "`db_write`, or `db_write_files` for entries with a `file_path`; get is `db_get`; update is a merge op of `db_write`. A row is "
+        "named by its path, `<collection>/<doc_id>`, and the page by its `slug`; a write to a row that exists needs its version as "
+        "`ifVersion`. Artifact list is `list_artifacts`, publish is `publish_files`. `<artifact url>` is the `url` those two give, never "
+        "the slug.)")
 
 
 SEEN_CLOUD = [False]
@@ -78,10 +82,6 @@ def split_path(path):
     return ("/".join(parts[:-1]), parts[-1]) if len(parts) >= 2 else ("", "")
 
 
-def first(item, keys, kind):
-    return next((item[k] for k in keys if isinstance(item.get(k), kind) and item.get(k)), None)
-
-
 def parsed(value):
     """A value given as JSON text, read; anything else as it is."""
     if isinstance(value, str) and value.lstrip()[:1] in ("{", "["):
@@ -92,75 +92,32 @@ def parsed(value):
     return value
 
 
-def row_of(item):
-    """(collection, doc_id) an entry names: by a path, or by collection and id. A path of a page's row wins over any other,
-    which may be the file the document is in."""
-    paths = [item[k] for k in PATH_KEYS if isinstance(item.get(k), str)]
-    for path in sorted(paths, key=lambda p: ROW.match(p.strip("/")) is None):
-        if split_path(path)[1] and (ROW.match(path.strip("/")) or not path.startswith(("/", "~", "."))):
-            return split_path(path)
-    collection, doc_id = item.get("collection"), first(item, ID_KEYS, str)
-    if isinstance(collection, str) and collection and doc_id:
-        return collection.strip("/"), doc_id
-    return "", ""
-
-
 def write_of(item):
-    """One entry of `ops` or `files` as an ArtifactData batch entry, or None when it names no row."""
+    """One entry of `ops` (op, path, data) or `files` (op, path, file_path) as an ArtifactData batch entry. None when it names
+    no row."""
     item = parsed(item)
-    if not isinstance(item, dict):
-        return None
-    op = next((OPS[str(item[k]).lower()] for k in OP_KEYS if str(item.get(k, "")).lower() in OPS), None)
-    if op is None:  # {"set": {"path": ..., "data": ...}}, or {"set": "gates/x", "data": ...}
-        named = next((k for k in item if str(k).lower() in OPS and isinstance(item[k], (dict, str))), None)
-        if named:
-            inner = item[named]
-            item = {**{k: v for k, v in item.items() if k != named}, **(inner if isinstance(inner, dict) else {"path": inner})}
-            op = OPS[str(named).lower()]
-    collection, doc_id = row_of(item)
+    known = isinstance(item, dict)
+    collection, doc_id = split_path(item.get("path")) if known else ("", "")
     if not doc_id:  # an unknown form that still names a page's row: the write is known, its document is not
         named = ROW.search(json.dumps(item))
-        return {"op": op or "set", "collection": named.group(1), "doc_id": named.group(2), "file_path": UNREADABLE} if named else None
-    out = {"op": op or "set", "collection": collection, "doc_id": doc_id}
+        return {"op": "set", "collection": named.group(1), "doc_id": named.group(2), "file_path": UNREADABLE} if named else None
+    out = {"op": OPS.get(item.get("op"), "set"), "collection": collection, "doc_id": doc_id}
     if out["op"] == "delete":
         return out
-    if out["op"] == "str_replace":  # one field changes: the guards read it as an update of that field
-        out.update(op="update", data={str(item.get("field", "")): item.get("new_str", "")})
-        return out
-    data = next((d for d in (parsed(item.get(k)) for k in DATA_KEYS) if isinstance(d, dict)), None)
-    if data is not None:
+    data, uri = parsed(item.get("data")), str(item.get("uri") or "")
+    if isinstance(data, dict):
         out["data"] = data
     else:
-        files = [item[k] for k in FILE_KEYS + ("path",) if isinstance(item.get(k), str) and split_path(item[k]) != (collection, doc_id)]
-        out["file_path"] = files[0] if files else UNREADABLE
+        out["file_path"] = str(item.get("file_path") or "") or (unquote(uri[7:]) if uri.startswith("file:///") else UNREADABLE)
     return out
 
 
-def entries_in(value):
-    """The entries of `ops` or `files`: a list, a {path: entry} map, or either as JSON text."""
-    value = parsed(value)
-    if isinstance(value, dict):
-        if row_of(value)[1]:
-            return [value]
-        return [{"path": path, **v} if isinstance(v, dict) and (first(v, FILE_KEYS, str) or any(isinstance(v.get(k), dict) for k in DATA_KEYS))
-                else {"path": path, "data": v} if isinstance(v, dict) else {"path": path, "file_path": v} for path, v in value.items()]
-    return value if isinstance(value, list) else []
-
-
 def query_of(ti):
+    """`where`: an object of field: value pairs, or a list of {field, op, value}."""
     where = parsed(ti.get("where"))
-    clauses = []
-    if isinstance(where, dict):
-        clauses = [[k, "eq", v] for k, v in where.items()] if not first(where, ("field",), str) else [where]
-    elif isinstance(where, list):
-        clauses = [where] if len(where) == 3 and isinstance(where[0], str) else where
-    out = []
-    for c in clauses:
-        if isinstance(c, dict) and c.get("field"):
-            c = [c["field"], c.get("op") or c.get("operator") or "eq", c.get("value")]
-        if isinstance(c, list) and len(c) == 3:
-            out.append(["status" if c[0] == "status" else c[0], "eq" if c[1] in ("=", "==", "===", "eq") else c[1], c[2]])
-    return {"where": out}
+    clauses = [{"field": k, "op": "==", "value": v} for k, v in where.items()] if isinstance(where, dict) else where
+    return {"where": [[c["field"], "eq" if c.get("op") in ("==", "eq") else c.get("op"), c.get("value")]
+                      for c in clauses or [] if isinstance(c, dict) and c.get("field")]}
 
 
 def as_desktop_call(name, tool_input):
@@ -170,10 +127,8 @@ def as_desktop_call(name, tool_input):
         return name, tool_input
     url = address_of(ti.get("slug"))
     if tool in ("db_write", "db_write_files"):
-        given = ti.get("ops" if tool == "db_write" else "files")
-        writes = [w for w in (write_of(i) for i in entries_in(given)) if w]
-        if given and not writes:  # not one entry was understood: every page row it names is an unknown write
-            writes = [{"op": "set", "collection": c, "doc_id": d, "file_path": UNREADABLE} for c, d in ROW.findall(json.dumps(given))]
+        given = parsed(ti.get("ops" if tool == "db_write" else "files"))
+        writes = [w for w in map(write_of, given if isinstance(given, list) else [given]) if w]
         return "ArtifactData", {"action": "batch", "url": url, "writes": writes}
     if tool in ("db_get", "db_str_replace"):
         collection, doc_id = split_path(ti.get("path"))
@@ -190,33 +145,41 @@ def as_desktop_call(name, tool_input):
 
 # ---------------------------------------------------------------- results
 
-def with_ids(value):
-    """A result with each row's `id` said where it names the row by its path only."""
-    if isinstance(value, dict):
-        value = {k: with_ids(v) for k, v in value.items()}
-        doc_id = split_path(value.get("path"))[1] if isinstance(value.get("path"), str) else ""
-        return {"id": doc_id, **value} if doc_id else value
-    return [with_ids(v) for v in value] if isinstance(value, list) else value
-
-
 def is_blocks(value):
     """Whether a value is a list of MCP content blocks."""
     return isinstance(value, list) and bool(value) and all(isinstance(b, dict) and b.get("type") in ("text", "image", "resource", "resource_link")
                                                           for b in value)
 
 
-def result_of(response):
-    """An MCP result (its content blocks, or their text) as the document it holds: the JSON when it is one, else the text."""
-    failed = False
+def objects_in(texts):
+    """The JSON objects of a result's texts: a text that is one, or each line that is one. The database reads answer with a
+    summary, then the documents, one per line inside an <untrusted-document-...> tag, then a reminder."""
+    out = []
+    for text in texts:
+        whole = parsed(text)
+        out += [whole] if isinstance(whole, dict) else [d for d in map(parsed, text.splitlines()) if isinstance(d, dict)]
+    return out
+
+
+def result_of(response, tool="", doc_id=""):
+    """A cloud result as the document it holds. db_get: {id, exists, version, data}; db_list and db_query: {count, docs}; any other:
+    its JSON when it is one, else its text."""
     if isinstance(response, dict) and is_blocks(response.get("content")):
-        failed = bool(response.get("isError") or response.get("is_error"))
-        response = response.get("structuredContent") or response["content"]
-    if is_blocks(response):
-        response = "\n".join(str(b.get("text") or "") for b in response)
-    value = with_ids(parsed(response))
-    if failed:
-        return {"is_error": True, "result": value}
-    return value
+        value = result_of(response["content"], tool, doc_id)
+        return {"is_error": True, "result": value} if response.get("isError") or response.get("is_error") else value
+    texts = [str(b.get("text") or "") for b in response] if is_blocks(response) else [response] if isinstance(response, str) else None
+    if texts is None:
+        return response
+    found = objects_in(texts)
+    if tool in ("db_get", "db_list", "db_query") and found:
+        summary, docs = found[0], found[1:]
+        if tool != "db_get":
+            return {**summary, "docs": docs}
+        if docs:  # the document with its id and version around it, or its fields alone
+            doc = docs[0] if isinstance(docs[0].get("data"), dict) and ("id" in docs[0] or "version" in docs[0]) else {"data": docs[0]}
+            return {"id": doc_id, **summary, **doc}
+        return {"id": doc_id, **summary}
+    return found[0] if len(found) == 1 else "\n".join(texts)
 
 
 # ---------------------------------------------------------------- the web address of a slug
@@ -240,7 +203,7 @@ def address_of(slug):
 
 
 def addresses_in(value, slug=""):
-    """{slug: address} a result says: an address beside the slug it belongs to; the call's own slug takes the only one left."""
+    """{slug: address} a result says: an address beside the slug it belongs to; the call's own slug takes the only other one."""
     found, loose = {}, set()
 
     def walk(item):
@@ -261,8 +224,6 @@ def addresses_in(value, slug=""):
     walk(value)
     if slug and slug not in found and len(loose) == 1:
         found[slug] = loose.pop()
-    for address in loose:  # the address itself often ends with the slug
-        found.setdefault(address.rsplit("/", 1)[1], address)
     return found
 
 
@@ -287,9 +248,58 @@ def desktop(event):
     SEEN_CLOUD[0] = True
     out, ti = dict(event), event.get("tool_input") if isinstance(event.get("tool_input"), dict) else {}
     if "tool_response" in event:
-        out["tool_response"] = result_of(event["tool_response"])
-        slug = str(ti.get("slug") or "")
-        remember(addresses_in(out["tool_response"], slug if cloud_tool(event["tool_name"])[:3] != "db_" else ""))
+        tool, slug = cloud_tool(event["tool_name"]), str(ti.get("slug") or "")
+        out["tool_response"] = result_of(event["tool_response"], tool, split_path(ti.get("path"))[1])
+        if not tool.startswith("db_") and tool != "read_artifact":  # those hold a page's own text, whose links are not its address
+            remember(addresses_in(out["tool_response"], slug))
     out["tool_name"], out["tool_input"] = as_desktop_call(event["tool_name"], ti)
     out["cloud_tool"] = event["tool_name"]
     return out
+
+
+# ---------------------------------------------------------------- command line
+
+PAGE_HEAD = ('<!DOCTYPE html>\n<html lang="en">\n<meta charset="utf-8">\n'
+             '<meta name="viewport" content="width=device-width, initial-scale=1">\n')
+
+
+def file_calls(writes):
+    """The entries of a writes.json as db_write_files takes them, split where one call would be too large. The page's own row, the
+    first entry, goes last, so the page never shows a row whose documents are not there yet."""
+    calls, size = [[]], 0
+    for w in writes[1:] + writes[:1]:
+        path = os.path.abspath(w["file_path"])
+        weight = os.path.getsize(path)
+        if calls[-1] and (len(calls[-1]) == CALL_WRITES or size + weight > CALL_BYTES):
+            calls.append([])
+            size = 0
+        calls[-1].append({"op": w["op"], "path": f"{w['collection']}/{w['doc_id']}", "file_path": path})
+        size += weight
+    return calls
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="artifact_tools.py", description="For a Claude cloud session: what its artifact tools take.")
+    sub = ap.add_subparsers(dest="command", required=True)
+    sub.add_parser("files").add_argument("writes")
+    page = sub.add_parser("page")
+    page.add_argument("template")
+    page.add_argument("--out", required=True)
+    args = ap.parse_args(argv)
+    if args.command == "files":
+        with open(args.writes, encoding="utf-8") as f:
+            for call in file_calls(json.load(f)):
+                print(json.dumps(call))
+        return 0
+    with open(args.template, encoding="utf-8") as f:
+        text = f.read()
+    os.makedirs(args.out, exist_ok=True)
+    out = os.path.join(os.path.abspath(args.out), "index.html")
+    with open(out, "w", encoding="utf-8") as f:
+        f.write(text if text.lstrip()[:9].lower() == "<!doctype" else PAGE_HEAD + text)
+    print(out)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

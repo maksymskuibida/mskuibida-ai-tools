@@ -1,9 +1,10 @@
 """Tests for shared/artifact-tools/artifact_tools.py: a cloud session's artifact calls read as the desktop ones.
 
-The inside of `ops` and `files` and the results of the cloud tools were not documented when this was written, so these tests
-hold the reader to every likely form, and to the safe side for the rest."""
+The calls are the tools' own schemas, the results what a cloud session showed; the result of a write was never seen."""
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -47,24 +48,17 @@ class TestDesktop(Base):
 
 
 class TestCalls(Base):
-    def test_the_likely_forms_of_ops(self):
-        data = {"title": "t"}
-        for ops in ([{"op": "set", "path": "gates/x-1", "data": data}], [{"type": "put", "path": "/gates/x-1", "value": data}],
-                    [{"action": "create", "collection": "gates", "doc_id": "x-1", "data": data}],
-                    [{"op": "set", "collection": "gates", "id": "x-1", "fields": data}],
-                    [{"set": {"path": "gates/x-1", "data": data}}], [{"set": "gates/x-1", "data": data}],
-                    [{"path": "gates/x-1", "data": json.dumps(data)}], {"gates/x-1": data},
-                    json.dumps([{"op": "set", "path": "gates/x-1", "data": data}])):
-            with self.subTest(ops=ops):
-                self.assertEqual(self.writes("db_write", ops=ops), [ROW])
-
-    def test_update_delete_and_nested_rows(self):
-        self.assertEqual(self.writes("db_write", ops=[{"op": "merge", "path": "forms/f", "data": {"status": "open"}},
-                                                      {"op": "remove", "path": "gates/x"},
-                                                      {"op": "set", "path": "forms/f/questions/Q1", "data": {"n": 1}}]),
-                         [{"op": "update", "collection": "forms", "doc_id": "f", "data": {"status": "open"}},
-                          {"op": "delete", "collection": "gates", "doc_id": "x"},
-                          {"op": "set", "collection": "forms/f/questions", "doc_id": "Q1", "data": {"n": 1}}])
+    def test_ops(self):
+        self.assertEqual(self.writes("db_write", ops=[
+            {"op": "set", "path": "gates/x-1", "data": {"title": "t"}},
+            {"op": "merge", "path": "forms/f", "data": {"status": "open"}, "ifVersion": 2},
+            {"op": "update", "path": "forms/f", "data": {"n": 1}, "ifVersion": 3}, {"op": "delete", "path": "gates/x", "ifVersion": 1},
+            {"op": "set", "path": "forms/f/questions/Q1", "data": {"n": 1}}]),
+            [ROW, {"op": "update", "collection": "forms", "doc_id": "f", "data": {"status": "open"}},
+             {"op": "update", "collection": "forms", "doc_id": "f", "data": {"n": 1}},
+             {"op": "delete", "collection": "gates", "doc_id": "x"},
+             {"op": "set", "collection": "forms/f/questions", "doc_id": "Q1", "data": {"n": 1}}])
+        self.assertEqual(self.writes("db_write", ops=json.dumps([{"op": "set", "path": "gates/x-1", "data": {"title": "t"}}])), [ROW])
 
     def test_a_write_that_cannot_be_read_stays_an_unknown_write(self):
         for ops in ([{"op": "set", "path": "gates/x-1"}], [{"weird": ["gates/x-1", "?"]}], "set gates/x-1 to something"):
@@ -74,37 +68,47 @@ class TestCalls(Base):
         self.assertFalse(os.path.exists(at.UNREADABLE))
 
     def test_files(self):
-        want = [{"op": "set", "collection": "gates", "doc_id": "x-1", "file_path": "/tmp/row.json"}]
-        for files in ([{"path": "gates/x-1", "file_path": "/tmp/row.json"}], [{"path": "/tmp/row.json", "doc_path": "gates/x-1"}],
-                      [{"collection": "gates", "doc_id": "x-1", "path": "/tmp/row.json"}], {"gates/x-1": "/tmp/row.json"}):
-            with self.subTest(files=files):
-                self.assertEqual(self.writes("db_write_files", files=files), want)
-        self.assertEqual(self.writes("db_write_files", files=[{"path": "gates/x-1", "content": '{"title": "t"}'}]), [ROW])
+        want = [{"op": "set", "collection": "gates", "doc_id": "x-1", "file_path": "/tmp/a row.json"}]
+        self.assertEqual(self.writes("db_write_files", files=[{"op": "set", "path": "gates/x-1", "file_path": "/tmp/a row.json"}]), want)
+        self.assertEqual(self.writes("db_write_files", files=[{"op": "set", "path": "gates/x-1", "uri": "file:///tmp/a%20row.json"}]), want)
+        self.assertEqual(self.writes("db_write_files", files=[{"op": "set", "path": "gates/x-1", "uri": "upload://1"}])[0]["file_path"],
+                         at.UNREADABLE)
 
     def test_reads(self):
         self.assertEqual(at.as_desktop_call(P + "db_get", {"slug": URL, "path": "gates/x-1"}),
                          ("ArtifactData", {"action": "get", "url": URL, "collection": "gates", "doc_id": "x-1"}))
-        for where in ([["status", "==", "done"]], ["status", "eq", "done"], {"status": "done"},
-                      [{"field": "status", "op": "==", "value": "done"}]):
+        for where in ({"status": "done"}, [{"field": "status", "op": "==", "value": "done"}], [{"field": "status", "op": "eq", "value": "done"}]):
             with self.subTest(where=where):
                 self.assertEqual(at.as_desktop_call(P + "db_query", {"slug": "s", "collection": "forms", "where": where})[1]["query"],
                                  {"where": [["status", "eq", "done"]]})
-        self.assertEqual(at.as_desktop_call(P + "publish_version", {"content": "x"})[0], "Artifact")
+        self.assertEqual(at.as_desktop_call(P + "publish_files", {"files": []})[0], "Artifact")
         self.assertEqual(at.as_desktop_call(P + "list_artifacts", {})[1]["action"], "list")
 
 
 class TestResults(Base):
-    def test_content_blocks_become_the_document(self):
-        doc = {"id": "x", "data": {"status": "done"}}
-        blocks = [{"type": "text", "text": json.dumps(doc)}]
-        for response in (blocks, {"content": blocks}, json.dumps(doc), doc, {"content": blocks, "structuredContent": doc}):
-            with self.subTest(response=response):
-                self.assertEqual(at.result_of(response), doc)
-        self.assertTrue(at.result_of({"content": [{"type": "text", "text": "no"}], "isError": True})["is_error"])
+    def read(self, tool, *texts, **kw):
+        return at.result_of([{"type": "text", "text": t} for t in texts], tool, **kw)
 
-    def test_a_row_named_by_its_path_gets_its_id(self):
-        self.assertEqual(at.result_of([{"type": "text", "text": '{"docs": [{"path": "forms/f1", "status": "done"}]}'}]),
-                         {"docs": [{"id": "f1", "path": "forms/f1", "status": "done"}]})
+    def test_a_read_document(self):
+        summary, data = '{"notice":"see <u>","exists":true,"version":4}', {"status": "done", "text": "a\n{b}"}
+        want = {"notice": "see <u>", "exists": True, "version": 4, "id": "x", "data": data}
+        for line in ({"data": data, "id": "x", "version": 4}, data):  # the inline form was not seen: with the id around it, or bare
+            with self.subTest(line=line):
+                tagged = f"<u>\n{json.dumps(line)}\n</u>"
+                self.assertEqual(self.read("db_get", summary, tagged, "IMPORTANT: {data}", doc_id="x"), want)
+                self.assertEqual(at.result_of("\n".join((summary, tagged, "IMPORTANT: {data}")), "db_get", "x"), want)
+        self.assertEqual(self.read("db_get", '{"exists":false}', doc_id="x"), {"id": "x", "exists": False})
+
+    def test_listed_documents(self):
+        docs = [{"data": {"status": "done"}, "id": i, "version": 1} for i in ("a", "b")]
+        tagged = "<u>\n" + "\n".join(map(json.dumps, docs)) + "\n</u>"
+        for tool in ("db_list", "db_query"):
+            self.assertEqual(self.read(tool, '{"count":2,"nextCursor":""}', tagged, "IMPORTANT"), {"count": 2, "nextCursor": "", "docs": docs})
+
+    def test_other_results(self):
+        self.assertEqual(self.read("publish_files", '{"slug": "s"}'), {"slug": "s"})
+        self.assertEqual(self.read("db_write", "Written."), "Written.")
+        self.assertTrue(at.result_of({"content": [{"type": "text", "text": "no"}], "isError": True}, "db_write")["is_error"])
 
 
 class TestAddresses(Base):
@@ -116,17 +120,48 @@ class TestAddresses(Base):
         return at.as_desktop_call(P + "db_get", {"slug": slug, "path": "gates/x"})[1]["url"]
 
     def test_a_slug_gets_the_address_a_result_gave(self):
-        self.assertEqual(self.url("ai-dlc-gates"), "")
-        self.seen("list_artifacts", {}, {"artifacts": [{"slug": "ai-dlc-gates", "url": URL}, {"slug": "b", "url": URL + "b"}]})
-        self.assertEqual((self.url("ai-dlc-gates"), self.url("b")), (URL, URL + "b"))
-        self.seen("publish_version", {"slug": "maps"}, "Published version 2: https://claude.ai/code/artifact/11-22.")
-        self.assertEqual(self.url("maps"), "https://claude.ai/code/artifact/11-22")
-        self.seen("publish_version", {"title": "new"}, "https://claude.ai/artifact/zz9")
-        self.assertEqual(self.url("zz9"), "https://claude.ai/artifact/zz9")
+        slug, new = "0b7e4a52-5a0e-4b52-9d0c-1f2e3d4c5b6a", "11111111-5a0e-4b52-9d0c-1f2e3d4c5b6a"
+        self.assertEqual(self.url(slug), "")
+        self.seen("list_artifacts", {}, {"artifacts": [{"slug": slug, "url": URL}, {"slug": "b", "url": URL + "b"}], "note": "n"})
+        self.assertEqual((self.url(slug), self.url("b")), (URL, URL + "b"))
+        self.seen("publish_files", {"title": "new"}, {"slug": new, "version": "1234567890-ab12", "url": URL + "c"})
+        self.assertEqual(self.url(new), URL + "c")
+        self.seen("publish_version", {"slug": "maps"}, f"Published: {URL}d.")
+        self.assertEqual(self.url("maps"), URL + "d")
 
     def test_a_link_inside_a_rows_text_is_not_the_pages_address(self):
         self.seen("db_get", {"slug": "gates", "path": "gates/x"}, {"data": {"text": "see https://claude.ai/artifact/other"}})
         self.assertEqual(self.url("gates"), "")
+
+
+class TestCommands(Base):
+    def run_it(self, *args):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(at.main(list(args)), 0)
+        return out.getvalue().splitlines()
+
+    def write(self, name, text):
+        with open(os.path.join(self.tmp, name), "w", encoding="utf-8") as f:
+            f.write(text)
+        return os.path.join(self.tmp, name)
+
+    def test_a_writes_json_becomes_calls_the_tool_takes(self):
+        row = self.write("row.json", "{}")
+        writes = [{"op": "set", "collection": "gates", "doc_id": "x", "file_path": row}] + [
+            {"op": "set", "collection": "gates/x/documents", "doc_id": str(n), "file_path": row} for n in range(60)]
+        calls = [json.loads(line) for line in self.run_it("files", self.write("writes.json", json.dumps(writes)))]
+        self.assertEqual([len(c) for c in calls], [50, 11])
+        self.assertEqual(calls[-1][-1], {"op": "set", "path": "gates/x", "file_path": row})  # the page's row goes last
+        with mock.patch.object(at, "CALL_BYTES", 5):
+            self.assertEqual([len(c) for c in at.file_calls(writes[:4])], [2, 2])
+
+    def test_a_template_becomes_a_whole_page(self):
+        for text in ("<title>T</title>", "<!doctype html><title>T</title>"):
+            out = self.run_it("page", self.write("t.html", text), "--out", os.path.join(self.tmp, "out"))[0]
+            with open(out, encoding="utf-8") as f:
+                page = f.read()
+            self.assertTrue(page.lower().startswith("<!doctype html>"))
+            self.assertEqual((page.lower().count("<!doctype"), page.endswith("<title>T</title>")), (1, True))
 
 
 class TestHelp(Base):

@@ -42,18 +42,20 @@ this skill stays the same with these in their place:
 
 | Here it says | In a cloud session |
 |---|---|
-| `Artifact` `action: "list"` | `list_artifacts` (`query`: the page's title). Note the page's `slug` and its web address |
-| `Artifact` publish of a page file | `publish_files` when its schema takes a file on disk, else `publish_version` (`content`: the file's whole text); then `declare_capabilities` with that `slug`, the version it returned as `base_version`, and the same `capabilities`. For a new version of a page pass its `slug` and `base_version` |
-| `ArtifactData` `batch` | one `db_write`, one op per entry; or `db_write_files` when the entries have a `file_path` |
-| `ArtifactData` `get`, `list`, `query` | `db_get`, `db_list`, `db_query` |
-| `ArtifactData` `update` | `db_write` with an update op |
+| `Artifact` `action: "list"` | `list_artifacts` (`query`: the page's title). Note the page's `slug` (a UUID) and its `url` |
+| `Artifact` publish of a page file | `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/artifact_tools.py" page <the .html file> --out <folder>`, then `publish_files` with `files: [{as: "index.html", path: <the path it printed>}]`, `title` and `icon`, then `declare_capabilities` with the `slug` and `version` it returned (`base_version`) and the same `capabilities` |
+| `Artifact` publish of a page that exists | the same `page` command, then `publish_files` with its `slug`, and `base_version` from `get_artifact`; add `shared_live` when its `read` is not `owner` |
+| `ArtifactData` `batch` of a `writes.json` | `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/artifact_tools.py" files <writes.json>` prints one line per call; send each line as the `files` of one `db_write_files`, in order |
+| `ArtifactData` `batch` of rows you hold | one `db_write`: `ops: [{op, path, data}]`, at most 50 |
+| `ArtifactData` `get`, `list`, `query` | `db_get`, `db_list`, `db_query`, without `as_file`: the hooks read the answer from the result |
+| `ArtifactData` `update` | `db_write` with `op: "merge"` |
+| `if_version` | `ifVersion` in each op or file. **Every write to a row that exists needs it**, a delete too: read the row first |
 
-A row is named by its path, `<collection>/<doc_id>` (`forms/<id>`, and `forms/<id>/questions/<qid>` for a question), and the page by its `slug` instead of its `url`. Read the tool's own
-schema for the exact field names of an op. **`<artifact url>` is the page's web address**, as `list_artifacts` or `publish_version`
-gives it: the slug alone is not a link the developer can open. **Look for a page with the title first**: one published from a
-computer is reused here, so there is usually nothing to publish. These page files are large (up to 500 KB): when there is no page
-and no tool takes the file from disk, do not retype it; ask the developer to publish it once from Claude Code on a computer.
-The hooks read both sets of tools.
+A row is named by its path, `<collection>/<doc_id>` (`forms/<id>`, and `forms/<id>/questions/<qid>` for a question), and the page by its `slug` instead of its `url`.
+**`<artifact url>` is the `url`** that `list_artifacts` and a publish give. The slug is not in it, and is not a link the
+developer can open. Look for a page with the title first: one published from a computer is reused here. Give the scripts an `--out` folder
+inside the working directory (the tools may refuse a file under `/tmp`), and keep it out of git with a line in `.git/info/exclude`. The
+hooks read both sets of tools.
 
 ## 1. The artifact (once per developer)
 
